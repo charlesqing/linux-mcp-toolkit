@@ -1,7 +1,9 @@
-// Package tools registers the 11 MCP tools: the Go port of the Python
-// linux-mcp-toolkit v1.0.16 (main.py). Tool names, arguments and output
-// wording follow the original so existing workflows keep working; file writes
-// moved from `echo > path` to SFTP and session output detection was tightened.
+// Package tools registers the MCP tools: the Go port of the Python
+// linux-mcp-toolkit v1.0.16 (main.py) plus the tools its README advertised
+// but never shipped (quick_system_info, network_info, monitor_process) and
+// execute_batch. Tool names, arguments and output wording follow the original
+// so existing workflows keep working; file writes moved from `echo > path` to
+// SFTP and session output detection was tightened.
 package tools
 
 import (
@@ -25,19 +27,31 @@ import (
 
 const maxReadBytes = 64 << 10 // SFTP read cap; tool output is trimmed further
 
+// authOf converts a resolved config into SSH credentials. Password and key
+// auth are both offered when present — the server picks what it supports.
+func authOf(c config.Config) sshx.Auth {
+	return sshx.Auth{
+		Username:      c.Username,
+		Password:      c.Password,
+		PrivateKey:    c.PrivateKey,
+		KeyPath:       c.KeyPath,
+		KeyPassphrase: c.KeyPassphrase,
+	}
+}
+
 // RegisterAll wires every tool onto the server.
 func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager) {
 	// --- connectivity -------------------------------------------------------
 
 	s.AddTool(
 		mcp.NewTool("connect_default_host",
-			mcp.WithDescription("Test the default host from env (HOST/PORT/USERNAME/PASSWORD): runs whoami, hostname, uptime."),
+			mcp.WithDescription("Test the default host from env (HOST/PORT/USERNAME/PASSWORD or PRIVATE_KEY/KEY_PATH): runs whoami, hostname, uptime."),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := cfg.Validate(); err != nil {
 				return text("❌ " + err.Error()), nil
 			}
-			client, err := sshx.Dial(cfg.Host, cfg.Port, cfg.Username, cfg.Password)
+			client, err := sshx.Dial(cfg.Host, cfg.Port, authOf(cfg))
 			if err != nil {
 				return text(fmt.Sprintf("❌ 连接到 %s 失败: %v", cfg.Host, err)), nil
 			}
@@ -121,6 +135,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 30)"), mcp.DefaultNumber(30)),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file on the machine running this server; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
 			mcp.WithNumber("port", mcp.Description("SSH port; defaults to PORT env (22)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -136,7 +153,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 			defer cancel()
 
-			client, err := sshx.Dial(rcfg.Host, rcfg.Port, rcfg.Username, rcfg.Password)
+			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
 			if err != nil {
 				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
 			}
@@ -164,6 +181,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithString("action", mcp.Required(), mcp.Description("One of: start, stop, restart, status, enable, disable")),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file on the machine running this server; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
 			mcp.WithNumber("port", mcp.Description("SSH port; defaults to PORT env (22)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -183,7 +203,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				return text("❌ "+err.Error()), nil
 			}
 			command := fmt.Sprintf("systemctl %s %s", action, service)
-			client, err := sshx.Dial(rcfg.Host, rcfg.Port, rcfg.Username, rcfg.Password)
+			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
 			if err != nil {
 				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
 			}
@@ -209,10 +229,13 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithArray("hosts", mcp.Required(), mcp.Items(map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"ip_address": map[string]any{"type": "string"},
-					"port":       map[string]any{"type": "number"},
-					"username":   map[string]any{"type": "string"},
-					"password":   map[string]any{"type": "string"},
+					"ip_address":      map[string]any{"type": "string"},
+					"port":            map[string]any{"type": "number"},
+					"username":        map[string]any{"type": "string"},
+					"password":        map[string]any{"type": "string"},
+					"private_key":     map[string]any{"type": "string", "description": "SSH private key PEM content"},
+					"key_path":        map[string]any{"type": "string", "description": "Path to an SSH private key file on this machine"},
+					"key_passphrase":  map[string]any{"type": "string", "description": "Passphrase for the private key, if encrypted"},
 				},
 				"required": []string{"ip_address"},
 			}), mcp.Description(`Host list, e.g. [{"ip_address":"192.168.0.123"},{"ip_address":"10.0.0.5","port":2222,"username":"ops","password":"..."}]`)),
@@ -280,6 +303,79 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			return text(b.String()), nil
 		})
 
+	// --- monitoring (advertised by the original README, shipped for real) ----
+
+	s.AddTool(
+		mcp.NewTool("quick_system_info",
+			mcp.WithDescription("Fast system overview: kernel (uname -a), uptime, root filesystem usage and memory. One-shot execution."),
+			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
+			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 15)"), mcp.DefaultNumber(15)),
+			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
+			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			a := argsOf(req)
+			rcfg := resolve(cfg, a)
+			if err := rcfg.Validate(); err != nil {
+				return text("❌ "+err.Error()), nil
+			}
+			timeout := time.Duration(argInt(a, "timeout", 15)) * time.Second
+			return execOne(ctx, rcfg,
+				"uname -a && uptime && df -h / && free -h", timeout), nil
+		})
+
+	s.AddTool(
+		mcp.NewTool("network_info",
+			mcp.WithDescription("Network configuration: interfaces with addresses (ip addr), routing table (ip route) and DNS resolvers (resolv.conf). One-shot execution."),
+			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
+			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 15)"), mcp.DefaultNumber(15)),
+			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
+			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			a := argsOf(req)
+			rcfg := resolve(cfg, a)
+			if err := rcfg.Validate(); err != nil {
+				return text("❌ "+err.Error()), nil
+			}
+			timeout := time.Duration(argInt(a, "timeout", 15)) * time.Second
+			return execOne(ctx, rcfg,
+				"ip addr show && ip route && echo '--- resolv.conf ---' && cat /etc/resolv.conf", timeout), nil
+		})
+
+	s.AddTool(
+		mcp.NewTool("monitor_process",
+			mcp.WithDescription("Find processes matching a name substring and show pid/owner/CPU/memory/uptime/command line (ps + grep). One-shot execution."),
+			mcp.WithString("process_name", mcp.Required(), mcp.Description("Process name or substring to search for")),
+			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
+			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 15)"), mcp.DefaultNumber(15)),
+			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
+			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			a := argsOf(req)
+			name := argStr(a, "process_name")
+			if name == "" {
+				return text("❌ process_name is required"), nil
+			}
+			rcfg := resolve(cfg, a)
+			if err := rcfg.Validate(); err != nil {
+				return text("❌ "+err.Error()), nil
+			}
+			timeout := time.Duration(argInt(a, "timeout", 15)) * time.Second
+			command := fmt.Sprintf("ps -eo pid,ppid,user:12,%%cpu,%%mem,stat,etime,cmd | grep -F -- %s | grep -v grep", shellQuote(name))
+			return execOne(ctx, rcfg, command, timeout), nil
+		})
+
 	// --- interactive sessions -----------------------------------------------
 
 	s.AddTool(
@@ -288,6 +384,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
 			mcp.WithString("username", mcp.Description("Defaults to USERNAME env or root")),
 			mcp.WithString("password", mcp.Description("Defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
 			mcp.WithNumber("port", mcp.Description("Defaults to PORT env or 22")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -298,7 +397,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			if sessions.Get(rcfg.Host, rcfg.Port) != nil {
 				return text(fmt.Sprintf("Interactive session already exists for %s. Session ID: %s:%d", rcfg.Host, rcfg.Host, rcfg.Port)), nil
 			}
-			s, err := sshx.OpenShell(rcfg.Host, rcfg.Port, rcfg.Username, rcfg.Password)
+			s, err := sshx.OpenShell(rcfg.Host, rcfg.Port, authOf(rcfg))
 			if err != nil {
 				return text(fmt.Sprintf("Failed to create interactive session for %s: %v", rcfg.Host, err)), nil
 			}
@@ -314,6 +413,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithNumber("timeout", mcp.Description("Seconds to wait for the prompt (default 30)"), mcp.DefaultNumber(30)),
 			mcp.WithString("username", mcp.Description("SSH username for auto-create; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password for auto-create; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content) for auto-create; defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file for auto-create; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
 			mcp.WithNumber("port", mcp.Description("SSH port; defaults to PORT env (22)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -322,11 +424,12 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			s := sessions.Get(host, port)
 			if s == nil {
 				// Original get_session auto-created on demand; keep that.
-				rcfg := cfg.Resolve(host, port, argStr(a, "username"), argStr(a, "password"))
+				rcfg := cfg.Resolve(host, port, argStr(a, "username"), argStr(a, "password"),
+					argStr(a, "private_key"), argStr(a, "key_path"), argStr(a, "key_passphrase"))
 				if err := rcfg.Validate(); err != nil {
 					return text(fmt.Sprintf("No active session for %s and auto-create failed: %v", argStr(a, "ip_address"), err)), nil
 				}
-				ns, err := sshx.OpenShell(rcfg.Host, rcfg.Port, rcfg.Username, rcfg.Password)
+				ns, err := sshx.OpenShell(rcfg.Host, rcfg.Port, authOf(rcfg))
 				if err != nil {
 					return text(fmt.Sprintf("No active session for %s and auto-create failed: %v", argStr(a, "ip_address"), err)), nil
 				}
@@ -426,6 +529,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithString("content", mcp.Description("File content for write/create")),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
+			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
+			mcp.WithString("key_path", mcp.Description("Path to an SSH private key file on the machine running this server; defaults to KEY_PATH env")),
+			mcp.WithString("key_passphrase", mcp.Description("Passphrase for the private key, if encrypted")),
 			mcp.WithNumber("port", mcp.Description("SSH port; defaults to PORT env (22)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -441,7 +547,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			}
 			content := argStr(a, "content")
 
-			client, err := sshx.Dial(rcfg.Host, rcfg.Port, rcfg.Username, rcfg.Password)
+			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
 			if err != nil {
 				return text(fmt.Sprintf("File operation failed: %v", err)), nil
 			}
@@ -533,13 +639,17 @@ func errNote(stderr string) string {
 	return "\nError:\n" + stderr + "\n"
 }
 
-// resolve merges per-call arguments onto the default config.
+// resolve merges per-call arguments onto the default config (host, port,
+// credentials and key material).
 func resolve(cfg config.Config, args map[string]any) config.Config {
 	return cfg.Resolve(
 		argStr(args, "ip_address"),
 		argInt(args, "port", 0),
 		argStr(args, "username"),
 		argStr(args, "password"),
+		argStr(args, "private_key"),
+		argStr(args, "key_path"),
+		argStr(args, "key_passphrase"),
 	)
 }
 
@@ -561,13 +671,42 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
+// execOne is the shared one-shot executor for the monitoring tools: dial,
+// run, and render exit code / stdout / stderr in the standard wording.
+func execOne(ctx context.Context, rcfg config.Config, command string, timeout time.Duration) *mcp.CallToolResult {
+	cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+	defer cancel()
+
+	client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
+	if err != nil {
+		return text(fmt.Sprintf("Command execution failed: %v", err))
+	}
+	defer client.Close()
+	res, err := sshx.Run(cctx, client, command)
+	if err != nil {
+		return text(fmt.Sprintf("Command execution failed: %v\n%s%s", err, res.Stdout, res.Stderr))
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Exit code: %d\n", res.ExitCode)
+	if res.Stdout != "" {
+		fmt.Fprintf(&b, "Output:\n%s\n", res.Stdout)
+	}
+	if res.Stderr != "" {
+		fmt.Fprintf(&b, "Error:\n%s\n", res.Stderr)
+	}
+	return text(b.String())
+}
+
 // --- batch ----------------------------------------------------------------
 
 type batchHost struct {
-	IP       string
-	Port     int
-	Username string
-	Password string
+	IP            string
+	Port          int
+	Username      string
+	Password      string
+	PrivateKey    string
+	KeyPath       string
+	KeyPassphrase string
 }
 
 type batchResult struct {
@@ -595,10 +734,13 @@ func parseHosts(v any) ([]batchHost, error) {
 			return nil, fmt.Errorf("hosts[%d].ip_address is empty", i)
 		}
 		out = append(out, batchHost{
-			IP:       ip,
-			Port:     argInt(m, "port", 0),
-			Username: argStr(m, "username"),
-			Password: argStr(m, "password"),
+			IP:            ip,
+			Port:          argInt(m, "port", 0),
+			Username:      argStr(m, "username"),
+			Password:      argStr(m, "password"),
+			PrivateKey:    argStr(m, "private_key"),
+			KeyPath:       argStr(m, "key_path"),
+			KeyPassphrase: argStr(m, "key_passphrase"),
 		})
 	}
 	return out, nil
@@ -608,7 +750,7 @@ func parseHosts(v any) ([]batchHost, error) {
 // falling back to the env defaults. Never panics upward: all failures land in
 // batchResult.Fail so one dead host cannot poison the batch.
 func runBatchOne(ctx context.Context, cfg config.Config, h batchHost, command string, timeout time.Duration) batchResult {
-	rcfg := cfg.Resolve(h.IP, h.Port, h.Username, h.Password)
+	rcfg := cfg.Resolve(h.IP, h.Port, h.Username, h.Password, h.PrivateKey, h.KeyPath, h.KeyPassphrase)
 	label := fmt.Sprintf("%s:%d", rcfg.Host, rcfg.Port)
 	if err := rcfg.Validate(); err != nil {
 		return batchResult{Host: label, Fail: err.Error()}
@@ -616,7 +758,7 @@ func runBatchOne(ctx context.Context, cfg config.Config, h batchHost, command st
 	cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
 
-	client, err := sshx.Dial(rcfg.Host, rcfg.Port, rcfg.Username, rcfg.Password)
+	client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
 	if err != nil {
 		return batchResult{Host: label, Fail: "dial: " + err.Error()}
 	}

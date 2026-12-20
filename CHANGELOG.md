@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.0] — 2026-12-20
+
+### Added
+
+- Three monitoring tools the original PyPI README advertised but the v1.0.16
+  code never shipped: `quick_system_info` (kernel/uptime/disk/memory),
+  `network_info` (interfaces/routes/resolvers) and `monitor_process`
+  (ps + grep with pid/owner/CPU/memory/uptime).
+- SSH private-key authentication, alongside password auth and combinable
+  with it: `private_key` (inline PEM) / `key_path` (file) / `key_passphrase`
+  per tool call, or `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` env.
+  `execute_batch` host entries accept the same fields, so a fleet can mix
+  password and key auth.
+- Credential validation relaxed to "password or key" (was password-only).
+
 ## [1.1.0] — 2026-12-20
 
 Go rewrite of the PyPI package `linux-mcp-toolkit` v1.0.16 (Python FastMCP +

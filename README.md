@@ -12,9 +12,9 @@ A Linux host management [Model Context Protocol](https://modelcontextprotocol.io
 
 ## Features
 
-- 12 tools: one-shot command execution, systemd control, persistent PTY interactive sessions, SFTP file operations, cross-platform ping, plus **`execute_batch`** for concurrent multi-host execution.
+- 15 tools: one-shot command execution, systemd control, persistent PTY interactive sessions, SFTP file operations, cross-platform ping, **`execute_batch`** for concurrent multi-host execution, plus the three monitoring tools the original README advertised but never shipped (`quick_system_info`, `network_info`, `monitor_process`).
 - **One binary, two transports**: `linux-mcp-toolkit` runs over stdio by default; the `http` subcommand starts Streamable HTTP with Bearer auth.
-- **Heterogeneous credentials**: every SSH tool accepts `ip_address / port / username / password` overrides falling back to env defaults — one instance manages many hosts with different accounts.
+- **Heterogeneous credentials**: every SSH tool accepts `ip_address / port / username / password` overrides falling back to env defaults — one instance manages many hosts with different accounts. **Password and private-key auth both work** (`private_key` / `key_path` / `key_passphrase` per call, or `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` env), and can be combined.
 - **Batch execution**: `execute_batch` runs the same command on a host list concurrently (default 8 workers, max 64) and aggregates a per-host ✅/⚠️/❌ table; a single host failure never affects the rest.
 - Secure HTTP daemon: fail-closed auth (non-loopback binds refuse to start without a token), constant-time token comparison, `/healthz` probe, graceful shutdown.
 - Sessions are keyed by `ip:port`, so multiple ports on the same host coexist; interactive sessions auto-create on first use.
@@ -131,6 +131,9 @@ Returns a per-host status table (✅ exit=0 / ⚠️ exit≠0 / ❌ failure reas
 | `ping_host` | Cross-platform ping (Windows GBK output decoded to UTF-8) |
 | `execute_command` | One-shot command over a fresh SSH connection; returns exit code / stdout / stderr |
 | `execute_batch` | **Concurrent multi-host execution** of one command with per-host result aggregation |
+| `quick_system_info` | Fast overview: kernel, uptime, root disk usage, memory |
+| `network_info` | Interfaces with addresses, routes, DNS resolvers |
+| `monitor_process` | Find processes by name substring with pid/owner/CPU/memory/uptime |
 | `service_control` | systemctl start / stop / restart / status / enable / disable |
 | `create_interactive_session` | Open a persistent interactive SSH session (PTY) |
 | `execute_interactive_command` | Run a command in the session; `cd`/`export` state survives across calls; auto-creates the session |
@@ -151,8 +154,13 @@ Environment variables provide the default connection; tool arguments override th
 | `HOST` | yes | Default target host |
 | `PORT` | no | Default SSH port, default 22 |
 | `USERNAME` | yes | Default SSH user |
-| `PASSWORD` | yes | Default SSH password |
+| `PASSWORD` | with keys | Default SSH password (optional when `PRIVATE_KEY`/`KEY_PATH` is set) |
+| `PRIVATE_KEY` | no | SSH private key PEM content |
+| `KEY_PATH` | no | Path to an SSH private key file on the machine running this server |
+| `KEY_PASSPHRASE` | no | Passphrase for the private key, if encrypted |
 | `LMT_HTTP_TOKEN` | HTTP mode | Bearer token for `/mcp`; mandatory for non-loopback binds |
+
+At least one credential is required: password, private key, or both.
 
 ## Differences from the Python original
 
@@ -161,6 +169,7 @@ Environment variables provide the default connection; tool arguments override th
 3. **Removed `get_mcp_config()`**: the original walked guessed MCP config file paths; env injection is the configuration.
 4. Session keys changed from `ip` to `ip:port` (multiple ports per host coexist).
 5. Added Streamable HTTP, `execute_batch`, per-tool credential overrides, and interactive-session auto-creation.
+6. Shipped what the original README only advertised: `quick_system_info` / `network_info` / `monitor_process` tools and SSH private-key auth (the v1.0.16 code had neither).
 
 ## Known trade-offs
 

@@ -15,14 +15,18 @@ import (
 
 const dialTimeout = 10 * time.Second
 
-// Dial opens a password-authenticated SSH connection. Host key checking is
-// disabled on purpose: the Python original used AutoAddPolicy (trust on first
-// use, never persisted), which for LAN tooling is equivalent to accepting any
-// key.
-func Dial(host string, port int, username, password string) (*ssh.Client, error) {
+// Dial opens an SSH connection with the given credentials (password, private
+// key or both). Host key checking is disabled on purpose: the Python original
+// used AutoAddPolicy (trust on first use, never persisted), which for LAN
+// tooling is equivalent to accepting any key.
+func Dial(host string, port int, auth Auth) (*ssh.Client, error) {
+	methods, err := auth.methods()
+	if err != nil {
+		return nil, err
+	}
 	cfg := &ssh.ClientConfig{
-		User:            username,
-		Auth:            []ssh.AuthMethod{ssh.Password(password)},
+		User:            auth.Username,
+		Auth:            methods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         dialTimeout,
 	}

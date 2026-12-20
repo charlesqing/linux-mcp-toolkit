@@ -12,9 +12,9 @@
 
 ## 特性
 
-- 12 个工具：一次性命令执行、systemd 服务控制、持久 PTY 交互会话、SFTP 文件操作、跨平台 ping，外加 **`execute_batch`** 多主机并发批量执行。
+- 15 个工具：一次性命令执行、systemd 服务控制、持久 PTY 交互会话、SFTP 文件操作、跨平台 ping，**`execute_batch`** 多主机并发批量执行，外加原版 README 宣传了但从未实现的三个监控工具（`quick_system_info`、`network_info`、`monitor_process`）。
 - **一个二进制，两种传输**：默认 stdio 运行；`http` 子命令启动带 Bearer 鉴权的 Streamable HTTP。
-- **异构凭据**：所有 SSH 工具均接受 `ip_address / port / username / password` 覆盖参数并回落到环境变量默认值——一个实例即可管理不同账密的多台主机。
+- **异构凭据**：所有 SSH 工具均接受 `ip_address / port / username / password` 覆盖参数并回落到环境变量默认值——一个实例即可管理不同账密的多台主机。**密码与私钥认证都支持**（每次调用可传 `private_key` / `key_path` / `key_passphrase`，或用 `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` 环境变量），且可组合使用。
 - **批量执行**：`execute_batch` 对主机列表并发（默认 8 并发，上限 64）执行同一命令，聚合逐台 ✅/⚠️/❌ 状态表；单台故障不影响其余主机。
 - 安全 HTTP 守护进程：fail-closed 鉴权（非 loopback 绑定无 token 拒绝启动）、token 常数时间比较、`/healthz` 探针、优雅关闭。
 - 会话按 `ip:port` 键控（同机多端口可共存）；交互会话首次使用时自动创建。
@@ -131,6 +131,9 @@ execute_batch {
 | `ping_host` | 跨平台 ping（Windows GBK 输出自动解码为 UTF-8） |
 | `execute_command` | 一次性执行命令，返回 exit code / stdout / stderr |
 | `execute_batch` | **多主机并发批量执行**：同一命令跑主机列表，逐台聚合结果 |
+| `quick_system_info` | 快速系统概览：内核、uptime、根分区用量、内存 |
+| `network_info` | 网卡与地址、路由表、DNS 解析器 |
+| `monitor_process` | 按名称子串找进程，显示 pid/属主/CPU/内存/运行时长 |
 | `service_control` | systemctl start / stop / restart / status / enable / disable |
 | `create_interactive_session` | 建持久交互式 SSH 会话（PTY） |
 | `execute_interactive_command` | 在会话内执行命令，cd/export 等状态跨调用保留；会话缺失时自动创建 |
@@ -151,8 +154,13 @@ execute_batch {
 | `HOST` | 是 | 默认目标主机 |
 | `PORT` | 否 | 默认 SSH 端口，默认 22 |
 | `USERNAME` | 是 | 默认 SSH 用户 |
-| `PASSWORD` | 是 | 默认 SSH 密码 |
+| `PASSWORD` | 有密钥时 | 默认 SSH 密码（设置了 `PRIVATE_KEY`/`KEY_PATH` 时可不填） |
+| `PRIVATE_KEY` | 否 | SSH 私钥 PEM 内容 |
+| `KEY_PATH` | 否 | SSH 私钥文件路径（本机路径） |
+| `KEY_PASSPHRASE` | 否 | 私钥口令（加密密钥时） |
 | `LMT_HTTP_TOKEN` | HTTP 模式 | `/mcp` 的 Bearer token；非 loopback 绑定必填 |
+
+至少需要一种凭据：密码、私钥，或两者都配。
 
 ## 相对 Python 原版的改动
 
@@ -161,6 +169,7 @@ execute_batch {
 3. **删除 `get_mcp_config()`**：原版遍历猜测 MCP 配置文件路径的冗余逻辑；env 注入即配置。
 4. 会话键从 `ip` 变为 `ip:port`（同机多端口可共存）。
 5. 新增 Streamable HTTP、`execute_batch`、全工具异构凭据、交互会话自动创建。
+6. 把原版 README 只写在宣传里、代码里没有的东西做成了真功能：`quick_system_info` / `network_info` / `monitor_process` 工具与 SSH 私钥认证（v1.0.16 代码里两者皆无）。
 
 ## 已知取舍
 

@@ -35,8 +35,8 @@ type ShellSession struct {
 var promptRe = regexp.MustCompile(`(?:^|[\r\n])[^\r\n]{0,120}[$#>][ \t]*$`)
 
 // OpenShell dials, requests a PTY and starts a login shell.
-func OpenShell(host string, port int, username, password string) (*ShellSession, error) {
-	client, err := Dial(host, port, username, password)
+func OpenShell(host string, port int, auth Auth) (*ShellSession, error) {
+	client, err := Dial(host, port, auth)
 	if err != nil {
 		return nil, err
 	}
