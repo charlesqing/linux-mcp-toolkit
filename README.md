@@ -29,16 +29,20 @@ Linux 服务器管理 MCP 服务器（Go 版）。移植自 PyPI 包 `linux-mcp-
 
 ### stdio（默认，WorkBuddy 本地）
 
+MCP 客户端直连**二进制文件**（不限平台：Linux/macOS 用 Releases 里的 tar.gz，Windows 用 zip 的 exe）：
+
 ```json
 {
   "mcpServers": {
     "linux-mcp-toolkit": {
-      "command": "D:/GitHub/linux-mcp-toolkit/build/linux-mcp-toolkit.exe",
+      "command": "/opt/linux-mcp/linux-mcp-toolkit",
       "env": { "HOST": "192.168.0.123", "PORT": "22", "USERNAME": "root", "PASSWORD": "..." }
     }
   }
 }
 ```
+
+> Release 产物覆盖 linux amd64/arm64、darwin amd64/arm64、windows amd64。
 
 ### Streamable HTTP（共享守护进程）
 

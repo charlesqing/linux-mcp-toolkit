@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>linux-mcp-toolkit (Go)</title>
-<meta name="description" content="Linux 服务器管理 MCP 服务器（Go 版）：SSH、交互式 PTY 会话、SFTP、多主机批量执行，stdio 与 Streamable HTTP 双传输。">
+<meta name="description" content="A Model Context Protocol server for Linux host management — SSH, interactive PTY sessions, SFTP and multi-host batch execution, in one static Go binary over stdio and Streamable HTTP.">
 <style>
   :root {
     --bg: #0d1117;
@@ -14,6 +14,7 @@
     --muted: #8b949e;
     --accent: #3fb950;
     --accent-soft: rgba(63, 185, 80, 0.12);
+    --green: #3fb950;
     --code-bg: #0a0d12;
     --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, Menlo, monospace;
     --sans: -apple-system, "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -27,111 +28,381 @@
     line-height: 1.6;
     -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 880px; margin: 0 auto; padding: 48px 24px 80px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .container { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+
+  /* ---------- header ---------- */
+  header {
+    border-bottom: 1px solid var(--border);
+    background: rgba(13, 17, 23, 0.85);
+    backdrop-filter: blur(8px);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .nav {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 60px;
+  }
+  .brand {
+    font-weight: 700; font-size: 15px; color: var(--text);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .brand .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); display: inline-block;
+    box-shadow: 0 0 10px rgba(63, 185, 80, 0.7);
+  }
+  .nav-links { display: flex; gap: 20px; font-size: 14px; }
+  .nav-links a { color: var(--muted); }
+  .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+  /* ---------- hero ---------- */
+  .hero { padding: 96px 0 72px; text-align: center; position: relative; }
+  .hero::before {
+    content: "";
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(600px 300px at 50% 0%, rgba(63, 185, 80, 0.15), transparent 70%);
+    pointer-events: none;
+  }
+  .hero h1 { font-size: clamp(32px, 6vw, 52px); line-height: 1.15; letter-spacing: -0.02em; }
+  .hero h1 .accent { color: var(--accent); }
+  .hero p.tagline {
+    margin: 20px auto 0; max-width: 660px;
+    color: var(--muted); font-size: 18px;
+  }
+  .badges { margin-top: 24px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
   .badge {
-    display: inline-block; font-size: 13px; color: var(--accent);
-    background: var(--accent-soft); border: 1px solid var(--border);
-    border-radius: 999px; padding: 4px 14px; margin-bottom: 18px;
-    font-family: var(--mono);
+    font-size: 12px; font-weight: 600;
+    padding: 4px 12px; border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft); color: var(--muted);
   }
-  h1 { font-size: 34px; letter-spacing: -0.5px; margin-bottom: 10px; }
-  h1 .ver { color: var(--muted); font-weight: 400; font-size: 22px; }
-  .lede { color: var(--muted); font-size: 17px; max-width: 640px; margin-bottom: 28px; }
-  .links { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 40px; }
+  .badge.green { color: var(--green); border-color: rgba(63, 185, 80, 0.4); }
+  .badge.greensoft { color: var(--accent); border-color: rgba(63, 185, 80, 0.4); background: var(--accent-soft); }
+  .cta { margin-top: 36px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
   .btn {
-    display: inline-block; padding: 9px 18px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--bg-soft);
-    color: var(--text); text-decoration: none; font-size: 14px; font-family: var(--mono);
+    display: inline-block; padding: 10px 22px; border-radius: 8px;
+    font-size: 15px; font-weight: 600;
   }
-  .btn:hover { border-color: var(--accent); color: var(--accent); }
-  .btn.primary { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-  h2 { font-size: 20px; margin: 40px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
-  p { margin-bottom: 12px; color: var(--text); }
-  .muted { color: var(--muted); }
-  table { width: 100%; border-collapse: collapse; margin: 14px 0 20px; font-size: 14px; }
-  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; }
-  td code { font-family: var(--mono); color: var(--accent); font-size: 13px; }
+  .btn:hover { text-decoration: none; }
+  .btn-primary { background: var(--accent); color: #06130a; }
+  .btn-primary:hover { filter: brightness(1.1); }
+  .btn-ghost { border: 1px solid var(--border); color: var(--text); background: var(--bg-soft); }
+  .btn-ghost:hover { border-color: var(--muted); }
+
+  /* ---------- sections ---------- */
+  section { padding: 64px 0; border-top: 1px solid var(--border); }
+  h2 { font-size: 26px; letter-spacing: -0.01em; margin-bottom: 8px; }
+  .section-sub { color: var(--muted); margin-bottom: 36px; }
+
+  .grid {
+    display: grid; gap: 18px;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  }
+  .card {
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 22px;
+    transition: border-color 0.2s;
+  }
+  .card:hover { border-color: rgba(63, 185, 80, 0.5); }
+  .card h3 { font-size: 16px; margin-bottom: 8px; }
+  .card p { color: var(--muted); font-size: 14px; }
+  .card .icon { font-size: 22px; margin-bottom: 10px; display: block; }
+
+  /* ---------- code ---------- */
   pre {
-    background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
-    padding: 14px 16px; overflow-x: auto; margin: 12px 0 20px;
-    font-family: var(--mono); font-size: 13px; line-height: 1.55; color: var(--text);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    line-height: 1.7;
   }
   pre .c { color: var(--muted); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 14px 0 20px; }
-  .card {
-    background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+  pre .k { color: #ff7b72; }
+  pre .s { color: #a5d6ff; }
+  pre .g { color: #7ee787; }
+  .code-wrap { position: relative; }
+  .code-label {
+    position: absolute; top: -10px; left: 16px;
+    background: var(--bg); padding: 0 8px;
+    font-size: 11px; color: var(--muted);
+    font-family: var(--mono); letter-spacing: 0.05em;
   }
-  .card b { color: var(--accent); font-family: var(--mono); font-size: 13px; }
-  .card span { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
-  footer { margin-top: 56px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--border); padding-top: 20px; }
-  a { color: var(--accent); }
+
+  /* ---------- tools ---------- */
+  .tools { display: flex; flex-wrap: wrap; gap: 10px; }
+  .tool-chip {
+    font-family: var(--mono); font-size: 13px;
+    padding: 6px 14px; border-radius: 8px;
+    background: var(--bg-soft); border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .tool-chip b { color: var(--accent); font-weight: 600; }
+
+  /* ---------- footer ---------- */
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 36px 0; text-align: center;
+    color: var(--muted); font-size: 13px;
+  }
+  footer .mono { font-family: var(--mono); }
+
+  @media (max-width: 640px) {
+    .hero { padding: 64px 0 48px; }
+    section { padding: 48px 0; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
 
-  <div class="badge">MCP Server · Go · v1.1.0</div>
-  <h1>linux-mcp-toolkit <span class="ver">(Go)</span></h1>
-  <p class="lede">Linux 服务器管理 MCP 服务器：SSH、交互式 PTY 会话、SFTP、多主机批量执行。
-  移植自 PyPI 包 <code style="font-family:var(--mono);color:var(--accent)">linux-mcp-toolkit</code> v1.0.16（Python FastMCP + paramiko），单二进制、零运行时依赖。</p>
-
-  <div class="links">
-    <a class="btn primary" href="https://github.com/charlesqing/linux-mcp-toolkit/releases">⬇️ Download v1.1.0</a>
-    <a class="btn" href="https://github.com/charlesqing/linux-mcp-toolkit">GitHub</a>
-    <a class="btn" href="https://github.com/charlesqing/linux-mcp-toolkit/blob/main/README.md">README</a>
-    <a class="btn" href="https://github.com/charlesqing/linux-mcp-toolkit/blob/main/RELEASE.zh-CN.md">发布流程</a>
+<header>
+  <div class="container nav">
+    <span class="brand"><span class="dot"></span>linux-mcp-toolkit</span>
+    <nav class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#quickstart">Quick Start</a>
+      <a href="#deployment">Deployment</a>
+      <a href="https://github.com/charlesqing/linux-mcp-toolkit/blob/main/README.md">Docs</a>
+      <a href="https://github.com/charlesqing/linux-mcp-toolkit/releases">Releases</a>
+    </nav>
   </div>
+</header>
 
-  <h2>双传输模式</h2>
-  <div class="grid">
-    <div class="card"><b>stdio</b><span>默认模式，WorkBuddy / Cursor / Claude Desktop 等本地 MCP 客户端直连 exe，无 daemon。</span></div>
-    <div class="card"><b>Streamable HTTP</b><span><code style="font-family:var(--mono)">linux-mcp-toolkit http</code> 在跳板机跑守护进程，多客户端共享，Bearer Token 鉴权 + fail-closed。</span></div>
+<div class="hero">
+  <div class="container">
+    <h1>Linux host management MCP server<br><span class="accent">in one static Go binary</span></h1>
+    <p class="tagline">A <a href="https://modelcontextprotocol.io/">Model Context Protocol</a> server for managing Linux
+      machines over SSH: interactive PTY sessions, SFTP file transfer, systemd control and multi-host batch execution.
+      Zero runtime dependencies — no Python, no pip, no venv.</p>
+    <div class="badges">
+      <span class="badge greensoft">Go 1.25</span>
+      <span class="badge green">MIT License</span>
+      <span class="badge">12 tools</span>
+      <span class="badge">stdio + Streamable HTTP</span>
+      <span class="badge">Linux · macOS · Windows</span>
+    </div>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/charlesqing/linux-mcp-toolkit">View on GitHub</a>
+      <a class="btn btn-ghost" href="https://github.com/charlesqing/linux-mcp-toolkit/releases">Download v1.1.0</a>
+    </div>
   </div>
-
-  <h2>12 个工具</h2>
-  <table>
-    <tr><th>工具</th><th>说明</th></tr>
-    <tr><td><code>execute_batch</code></td><td>多主机并发批量执行，逐台聚合 ✅/⚠️/❌ 结果表（默认 8 并发）</td></tr>
-    <tr><td><code>execute_command</code></td><td>一次性执行命令，返回 exit code / stdout / stderr</td></tr>
-    <tr><td><code>create_interactive_session</code></td><td>持久交互式 SSH 会话（PTY），cd/export 状态跨调用保留</td></tr>
-    <tr><td><code>execute_interactive_command</code></td><td>会话内执行命令；会话缺失时自动创建</td></tr>
-    <tr><td><code>send_interactive_input</code></td><td>向交互式命令发送输入（密码提示、确认）</td></tr>
-    <tr><td><code>get_real_time_output</code></td><td>读取会话最新输出</td></tr>
-    <tr><td><code>file_operations</code></td><td>read / write / create（SFTP，二进制安全）/ list / exists</td></tr>
-    <tr><td><code>service_control</code></td><td>systemctl start/stop/restart/status/enable/disable</td></tr>
-    <tr><td><code>ping_host</code></td><td>跨平台连通性检查（Windows GBK 自动解码）</td></tr>
-    <tr><td><code>connect_default_host</code></td><td>默认主机连通性验证（whoami / hostname / uptime）</td></tr>
-    <tr><td><code>list_active_sessions</code> / <code>close_session</code></td><td>会话管理</td></tr>
-  </table>
-  <p class="muted">所有 SSH 类工具均支持 <code style="font-family:var(--mono)">ip_address / port / username / password</code> 覆盖参数——一个实例管理不同账密的多台主机。</p>
-
-  <h2>快速开始</h2>
-  <pre><span class="c"># 本地 stdio（MCP 配置里指向 exe 即可）</span>
-linux-mcp-toolkit.exe
-
-<span class="c"># 跳板机共享守护进程（非 loopback 必须带 token）</span>
-linux-mcp-toolkit http --host 0.0.0.0 --port 9210 --token &lt;secret&gt; [--stateless]</pre>
-
-  <pre><span class="c"># 批量执行示例</span>
-execute_batch {
-  "command": "hostname && uptime",
-  "hosts": [
-    {"ip_address": "192.168.0.123"},
-    {"ip_address": "10.0.0.5", "port": 2222, "username": "ops", "password": "***"}
-  ]
-}</pre>
-
-  <h2>对比 Python 原版</h2>
-  <table>
-    <tr><th>改动</th><th>说明</th></tr>
-    <tr><td>SFTP 写文件</td><td>替代 <code style="font-family:var(--mono)">echo '...' &gt; path</code>，无注入/引号破坏风险</td></tr>
-    <tr><td>提示符检测收紧</td><td>最后非空行 + 400ms 静默窗口，不再被命令输出里的 <code style="font-family:var(--mono)">&gt; </code> 误判</td></tr>
-    <tr><td>会话键 ip:port</td><td>同机多端口会话可共存</td></tr>
-    <tr><td>新增能力</td><td>Streamable HTTP、批量执行、异构凭据、会话自动创建</td></tr>
-  </table>
-
-  <footer>linux-mcp-toolkit (Go) · MIT License · 由 GitHub Actions 自动构建发布</footer>
 </div>
+
+<section id="features">
+  <div class="container">
+    <h2>Why this server</h2>
+    <p class="section-sub">A Go port of the PyPI package <code>linux-mcp-toolkit</code> v1.0.16 (Python FastMCP +
+      paramiko), rebuilt on <a href="https://github.com/mark3labs/mcp-go">mark3labs/mcp-go</a> and
+      <a href="https://pkg.go.dev/golang.org/x/crypto/ssh">x/crypto/ssh</a> — same tool surface, one binary instead of a runtime.</p>
+    <div class="grid">
+      <div class="card"><span class="icon">📦</span>
+        <h3>One binary, two transports</h3>
+        <p>Runs over stdio by default; the <code>http</code> subcommand starts Streamable HTTP with Bearer auth — a shared daemon so several MCP clients can manage the whole fleet.</p>
+      </div>
+      <div class="card"><span class="icon">⚡</span>
+        <h3>Batch execution</h3>
+        <p><code>execute_batch</code> runs one command on many hosts concurrently (default 8, cap 64) and returns a per-host ✅/⚠️/❌ result table. One dead host never poisons the batch.</p>
+      </div>
+      <div class="card"><span class="icon">🔑</span>
+        <h3>Heterogeneous credentials</h3>
+        <p>Every SSH tool accepts <code>ip_address/port/username/password</code> overrides falling back to env defaults — one instance manages hosts with different accounts and ports.</p>
+      </div>
+      <div class="card"><span class="icon">🖥️</span>
+        <h3>Real interactive sessions</h3>
+        <p>PTY-based persistent shells: <code>cd</code>, exports and long-running state survive between tool calls, with prompt detection (last line + 400&nbsp;ms idle window) instead of naive suffix matching.</p>
+      </div>
+      <div class="card"><span class="icon">📁</span>
+        <h3>SFTP file operations</h3>
+        <p>read / write / create / list / exists. Writes go through SFTP — binary-safe and immune to the shell-quoting injection issues of <code>echo '...' &gt; path</code>.</p>
+      </div>
+      <div class="card"><span class="icon">🔒</span>
+        <h3>Secure HTTP daemon</h3>
+        <p>Non-loopback binds without a token refuse to start (fail-closed), constant-time token comparison, loopback binds reject proxy-forwarded requests, <code>/healthz</code> probe, graceful shutdown.</p>
+      </div>
+      <div class="card"><span class="icon">🚀</span>
+        <h3>CI-shipped releases</h3>
+        <p>Tag a version and GitHub Actions tests, cross-compiles and publishes binaries for Linux, macOS (amd64/arm64) and Windows automatically.</p>
+      </div>
+      <div class="card"><span class="icon">🩹</span>
+        <h3>Fleet-friendly plumbing</h3>
+        <p>Session keys are <code>ip:port</code> (several ports per host), sessions auto-create on demand, Windows ping output is decoded from GBK, graceful SIGTERM shutdown.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="quickstart">
+  <div class="container">
+    <h2>Quick start</h2>
+    <p class="section-sub">Recommended: download the official prebuilt binary from GitHub Releases — no Go toolchain needed. Building from source works too.</p>
+
+    <h3 style="margin:28px 0 12px;font-size:17px">Option 1 · Prebuilt binary <span style="color:var(--accent);font-size:12px;font-weight:600;background:var(--accent-soft);border:1px solid rgba(63,185,80,.4);border-radius:999px;padding:2px 10px;vertical-align:2px">RECOMMENDED</span></h3>
+    <div class="code-wrap">
+      <span class="code-label">bash — Linux / macOS (amd64, arm64)</span>
+<pre><span class="c"># Download and unpack (pick your OS/arch, v1.1.0 in this example)</span>
+wget https://github.com/charlesqing/linux-mcp-toolkit/releases/download/v1.1.0/linux-mcp-toolkit-v1.1.0-linux-amd64.tar.gz
+tar -xzf linux-mcp-toolkit-v1.1.0-linux-amd64.tar.gz
+cd linux-mcp-toolkit-v1.1.0-linux-amd64
+chmod +x linux-mcp-toolkit && ./linux-mcp-toolkit --version
+
+<span class="c"># macOS: linux-mcp-toolkit-v1.1.0-darwin-arm64.tar.gz (Apple Silicon)</span>
+<span class="c"># Windows: linux-mcp-toolkit-v1.1.0-windows-amd64.zip from the</span>
+<span class="c"># releases page: https://github.com/charlesqing/linux-mcp-toolkit/releases</span>
+
+<span class="c"># Configure the default SSH target — the archive ships .env.example and</span>
+<span class="c"># an example systemd unit; MCP hosts can also inject the same values</span>
+<span class="c"># through the `env` block of the server config</span>
+cp .env.example .env
+<span class="c"># Edit .env (HOST / PORT / USERNAME / PASSWORD), then try stdio:</span>
+./linux-mcp-toolkit</pre>
+    </div>
+    <p class="section-sub" style="margin:10px 0 0;font-size:13px">Newer versions are published automatically on the <a href="https://github.com/charlesqing/linux-mcp-toolkit/releases">releases page</a> — just swap the version in the URL.</p>
+
+    <h3 style="margin:28px 0 12px;font-size:17px">Option 2 · Build from source</h3>
+    <div class="code-wrap">
+      <span class="code-label">bash</span>
+<pre><span class="c"># Requires Go 1.25+</span>
+git clone https://github.com/charlesqing/linux-mcp-toolkit.git
+cd linux-mcp-toolkit
+go build -trimpath \
+  -ldflags <span class="s">"-s -w -X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=v1.1.0"</span> \
+  -o build/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
+
+<span class="c"># Configure, then run</span>
+cp .env.example .env
+./build/linux-mcp-toolkit --version</pre>
+    </div>
+  </div>
+</section>
+
+<section id="deployment">
+  <div class="container">
+    <h2>Deployment</h2>
+    <p class="section-sub">The same binary supports both transports: <strong>stdio</strong> for local MCP clients (no network exposure) and <strong>Streamable HTTP</strong> for shared/remote deployments.</p>
+
+    <h3 style="margin:28px 0 12px;font-size:17px">1 · stdio mode — WorkBuddy / Claude Desktop / Cursor / Cline</h3>
+    <p style="color:var(--muted);font-size:14px;margin-bottom:12px">Point the MCP client at the binary — whatever your platform is (Linux, macOS or Windows, no <code>.exe</code> required); the client launches it directly:</p>
+    <div class="code-wrap">
+      <span class="code-label">mcp.json (any MCP host)</span>
+<pre>{
+  <span class="s">"mcpServers"</span>: {
+    <span class="s">"linux-mcp-toolkit"</span>: {
+      <span class="s">"command"</span>: <span class="s">"/opt/linux-mcp/linux-mcp-toolkit"</span>,
+      <span class="s">"env"</span>: {
+        <span class="s">"HOST"</span>: <span class="s">"192.168.0.123"</span>, <span class="s">"PORT"</span>: <span class="s">"22"</span>,
+        <span class="s">"USERNAME"</span>: <span class="s">"root"</span>, <span class="s">"PASSWORD"</span>: <span class="s">"&lt;your-password&gt;"</span>
+      }
+    }
+  }
+}</pre>
+    </div>
+    <p class="section-sub" style="margin:10px 0 0;font-size:13px">On Windows the command is <code>D:/…/linux-mcp-toolkit.exe</code>; on macOS use the darwin build, e.g. <code>/usr/local/bin/linux-mcp-toolkit</code>.</p>
+
+    <h3 style="margin:28px 0 12px;font-size:17px">2 · Streamable HTTP mode — shared daemon on a jump host</h3>
+    <div class="code-wrap">
+      <span class="code-label">bash</span>
+<pre><span class="c"># A token is mandatory for non-loopback binds (fail-closed)</span>
+HOST=192.168.0.123 USERNAME=root PASSWORD=... \
+LMT_HTTP_TOKEN=$(openssl rand -hex 32) \
+  /opt/linux-mcp/linux-mcp-toolkit http --host 0.0.0.0 --port 9210</pre>
+    </div>
+    <div class="code-wrap" style="margin-top:12px">
+      <span class="code-label">client mcp.json</span>
+<pre>{
+  <span class="s">"mcpServers"</span>: {
+    <span class="s">"linux-mcp-toolkit"</span>: {
+      <span class="s">"url"</span>: <span class="s">"http://your-jump-host:9210/mcp"</span>,
+      <span class="s">"headers"</span>: { <span class="s">"Authorization"</span>: <span class="s">"Bearer &lt;LMT_HTTP_TOKEN&gt;"</span> }
+    }
+  }
+}</pre>
+    </div>
+    <p class="section-sub" style="margin:10px 0 0;font-size:13px">Add <code>--stateless</code> for session-free requests (no <code>Mcp-Session-Id</code> tracking) — handy behind load balancers.</p>
+
+    <h3 style="margin:28px 0 12px;font-size:17px">3 · Linux service (systemd)</h3>
+    <div class="code-wrap">
+      <span class="code-label">/etc/systemd/system/linux-mcp-toolkit.service</span>
+<pre>[Unit]
+Description=Linux MCP Toolkit (Go)
+After=network-online.target
+
+[Service]
+User=linux-mcp
+WorkingDirectory=/opt/linux-mcp
+<span class="c"># Credentials + LMT_HTTP_TOKEN live in .env (chmod 600)</span>
+EnvironmentFile=/opt/linux-mcp/.env
+ExecStart=/opt/linux-mcp/linux-mcp-toolkit http --host 0.0.0.0 --port 9210
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target</pre>
+    </div>
+    <div class="code-wrap" style="margin-top:12px">
+      <span class="code-label">bash</span>
+<pre>sudo systemctl daemon-reload && sudo systemctl enable --now linux-mcp-toolkit
+curl -s http://127.0.0.1:9210/healthz   <span class="c"># {"status":"ok"}</span></pre>
+    </div>
+
+    <h3 style="margin:28px 0 12px;font-size:17px">4 · Batch management over HTTP</h3>
+    <p style="color:var(--muted);font-size:14px;margin-bottom:12px">With the daemon running, one call runs a command across the whole fleet:</p>
+    <div class="code-wrap">
+      <span class="code-label">tool call</span>
+<pre>{
+  <span class="s">"name"</span>: <span class="s">"execute_batch"</span>,
+  <span class="s">"arguments"</span>: {
+    <span class="s">"command"</span>: <span class="s">"hostname && uptime"</span>,
+    <span class="s">"timeout"</span>: <span class="s">15</span>,
+    <span class="s">"max_parallel"</span>: <span class="s">8</span>,
+    <span class="s">"hosts"</span>: [
+      { <span class="s">"ip_address"</span>: <span class="s">"192.168.0.123"</span> },
+      { <span class="s">"ip_address"</span>: <span class="s">"10.0.0.5"</span>, <span class="s">"port"</span>: <span class="s">2222</span>, <span class="s">"username"</span>: <span class="s">"ops"</span>, <span class="s">"password"</span>: <span class="s">"***"</span> }
+    ]
+  }
+}</pre>
+    </div>
+    <p class="section-sub" style="margin:10px 0 0;font-size:13px">Each host falls back to the daemon's env defaults for <code>username/password/port</code>; failures are reported per host without affecting the rest.</p>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <h2>Tools</h2>
+    <p class="section-sub">12 tools exposed to any MCP client (WorkBuddy, Claude, Cursor, Cline, …):</p>
+    <div class="tools">
+      <span class="tool-chip"><b>execute_batch</b></span>
+      <span class="tool-chip">execute_command</span>
+      <span class="tool-chip">create_interactive_session</span>
+      <span class="tool-chip">execute_interactive_command</span>
+      <span class="tool-chip">send_interactive_input</span>
+      <span class="tool-chip">get_real_time_output</span>
+      <span class="tool-chip">file_operations</span>
+      <span class="tool-chip">service_control</span>
+      <span class="tool-chip">ping_host</span>
+      <span class="tool-chip">connect_default_host</span>
+      <span class="tool-chip">list_active_sessions</span>
+      <span class="tool-chip">close_session</span>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container">
+    <p>Released under the <span class="mono"><a href="https://github.com/charlesqing/linux-mcp-toolkit/blob/main/LICENSE">MIT License</a></span>
+      · Built with <span class="mono">Go</span> on mark3labs/mcp-go</p>
+    <p style="margin-top:6px"><a href="https://github.com/charlesqing/linux-mcp-toolkit">github.com/charlesqing/linux-mcp-toolkit</a></p>
+  </div>
+</footer>
+
 </body>
 </html>

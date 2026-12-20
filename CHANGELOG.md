@@ -19,7 +19,8 @@ reference.
   `execute_interactive_command` (matches the original `get_session` behavior).
 - Session keys are `ip:port`, so several ports on one host can coexist.
 - Release automation: GitHub Actions workflow producing linux-amd64 /
-  linux-arm64 tarballs and a windows-amd64 zip per tag.
+  linux-arm64, darwin-amd64 / darwin-arm64 tarballs and a windows-amd64 zip
+  per tag.
 
 ### Changed
 
