@@ -1,0 +1,28 @@
+# systemd example unit — copy to /etc/systemd/system/ and adjust paths.
+# Serves the Streamable HTTP transport so several MCP clients on the LAN can
+# manage many Linux hosts through one daemon. stdio mode (local MCP clients)
+# does not need a unit.
+[Unit]
+Description=Linux MCP Toolkit (Go) - Streamable HTTP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Create once: useradd --system --home /opt/linux-mcp --shell /usr/sbin/nologin linux-mcp
+User=linux-mcp
+Group=linux-mcp
+# EnvironmentFile keeps the credential guarantee regardless of cwd.
+# .env: chmod 600, owner linux-mcp. It must define at least HOST/USERNAME/
+# PASSWORD plus LMT_HTTP_TOKEN (non-loopback binds refuse to start without it).
+WorkingDirectory=/opt/linux-mcp
+EnvironmentFile=/opt/linux-mcp/.env
+ExecStart=/opt/linux-mcp/linux-mcp-toolkit http --host 0.0.0.0 --port 9210
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

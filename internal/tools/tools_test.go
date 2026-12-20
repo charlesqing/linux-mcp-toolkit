@@ -1,0 +1,116 @@
+package tools
+
+import (
+	"testing"
+
+	"github.com/charlesqing/linux-mcp-toolkit/internal/config"
+)
+
+func TestArgStr(t *testing.T) {
+	args := map[string]any{"s": "x", "n": float64(42), "b": true}
+	if got := argStr(args, "s"); got != "x" {
+		t.Errorf("argStr string = %q", got)
+	}
+	if got := argStr(args, "n"); got != "42" {
+		t.Errorf("argStr number = %q", got)
+	}
+	if got := argStr(args, "b"); got != "true" {
+		t.Errorf("argStr bool = %q", got)
+	}
+	if got := argStr(args, "missing"); got != "" {
+		t.Errorf("argStr missing = %q", got)
+	}
+	if got := argStr(nil, "s"); got != "" {
+		t.Errorf("argStr nil args = %q", got)
+	}
+}
+
+func TestArgInt(t *testing.T) {
+	args := map[string]any{"n": float64(15), "s": " 7 ", "bad": "x"}
+	if got := argInt(args, "n", 30); got != 15 {
+		t.Errorf("argInt float = %d", got)
+	}
+	if got := argInt(args, "s", 30); got != 7 {
+		t.Errorf("argInt string = %d", got)
+	}
+	if got := argInt(args, "bad", 30); got != 30 {
+		t.Errorf("argInt invalid = %d", got)
+	}
+	if got := argInt(args, "missing", 30); got != 30 {
+		t.Errorf("argInt default = %d", got)
+	}
+}
+
+func TestHostPort(t *testing.T) {
+	cfg := config.Config{Host: "10.0.0.1", Port: 22}
+	if h, p := hostPort("192.168.0.123", cfg); h != "192.168.0.123" || p != 22 {
+		t.Errorf("hostPort plain = %s:%d", h, p)
+	}
+	if h, p := hostPort("192.168.0.123:2222", cfg); h != "192.168.0.123" || p != 2222 {
+		t.Errorf("hostPort with port = %s:%d", h, p)
+	}
+	if h, p := hostPort("", cfg); h != "10.0.0.1" || p != 22 {
+		t.Errorf("hostPort empty = %s:%d", h, p)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	if got := shellQuote("/tmp/a b"); got != `'/tmp/a b'` {
+		t.Errorf("shellQuote space = %q", got)
+	}
+	if got := shellQuote("it's"); got != `'it'"'"'s'` {
+		t.Errorf("shellQuote quote = %q", got)
+	}
+}
+
+func TestParseHosts(t *testing.T) {
+	hosts, err := parseHosts([]any{
+		map[string]any{"ip_address": "10.0.0.1"},
+		map[string]any{"ip_address": "10.0.0.2", "port": float64(2222), "username": "ops"},
+	})
+	if err != nil {
+		t.Fatalf("parseHosts: %v", err)
+	}
+	if len(hosts) != 2 || hosts[0].IP != "10.0.0.1" ||
+		hosts[1].IP != "10.0.0.2" || hosts[1].Port != 2222 || hosts[1].Username != "ops" {
+		t.Fatalf("parseHosts = %+v", hosts)
+	}
+	if _, err := parseHosts("nope"); err == nil {
+		t.Error("parseHosts non-array should error")
+	}
+	if _, err := parseHosts([]any{map[string]any{}}); err == nil {
+		t.Error("parseHosts missing ip_address should error")
+	}
+}
+
+func TestTrimOutput(t *testing.T) {
+	if got := trimOutput("  abc  ", 10); got != "abc" {
+		t.Errorf("trimOutput short = %q", got)
+	}
+	long := make([]byte, 100)
+	for i := range long {
+		long[i] = 'x'
+	}
+	got := trimOutput(string(long), 10)
+	if len(got) <= 10 || got[10] != '\n' {
+		t.Errorf("trimOutput long truncated wrong = %q", got[:min(20, len(got))])
+	}
+}
+
+func TestDecodeLocal(t *testing.T) {
+	if got := decodeLocal("hello"); got != "hello" {
+		t.Errorf("decodeLocal utf8 passthrough = %q", got)
+	}
+	// GBK bytes for 中文
+	gbk := []byte{0xD6, 0xD0, 0xCE, 0xC4}
+	if got := decodeLocal(string(gbk)); got != "中文" {
+		t.Errorf("decodeLocal gbk = %q", got)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
