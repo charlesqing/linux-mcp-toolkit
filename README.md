@@ -1,78 +1,112 @@
 # linux-mcp-toolkit (Go)
 
-Linux 服务器管理 MCP 服务器（Go 版）。移植自 PyPI 包 `linux-mcp-toolkit` v1.0.16
-（Python FastMCP + paramiko），Python 原版源码保留在 `legacy-python/` 作对照。
+[![Docs](https://img.shields.io/badge/docs-GitHub_Pages-2ea043?logo=github&logoColor=white)](https://charlesqing.github.io/linux-mcp-toolkit/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/charlesqing/linux-mcp-toolkit)](https://github.com/charlesqing/linux-mcp-toolkit/releases)
 
-支持 **stdio**（本地 MCP 客户端）与 **Streamable HTTP**（共享守护进程，批量管理多主机）双传输。
+English | [简体中文](README.zh-CN.md)
 
-## 功能（12 个工具）
+A Linux host management [Model Context Protocol](https://modelcontextprotocol.io/) server in Go, built on [mark3labs/mcp-go](https://github.com/mark3labs/mcp-go) and [x/crypto/ssh](https://pkg.go.dev/golang.org/x/crypto/ssh). Ported from the PyPI package `linux-mcp-toolkit` v1.0.16 (Python FastMCP + paramiko); the Python original is kept in [`legacy-python/`](legacy-python/) for reference.
 
-| 工具 | 说明 |
-|---|---|
-| `connect_default_host` | 用环境变量里的默认主机跑 whoami/hostname/uptime 验证连通 |
-| `ping_host` | 跨平台 ping（Windows GBK 输出自动解码为 UTF-8） |
-| `execute_command` | 一次性执行命令，返回 exit code / stdout / stderr |
-| `execute_batch` | **多主机并发批量执行**：主机列表并发跑同一命令，聚合成功/失败表格 |
-| `service_control` | systemctl start/stop/restart/status/enable/disable 封装 |
-| `create_interactive_session` | 建持久交互式 SSH 会话（PTY） |
-| `execute_interactive_command` | 在会话内执行命令，cd/export 等状态跨调用保留；会话缺失时自动创建 |
-| `send_interactive_input` | 向交互式命令发送输入（密码提示、确认等） |
-| `get_real_time_output` | 读取会话最新输出 |
-| `list_active_sessions` | 列出活跃会话 |
-| `close_session` | 关闭会话 |
-| `file_operations` | read/write/create（SFTP，二进制安全）/list/exists |
+**A single static binary. Zero runtime dependencies. Manages one host or a whole fleet.**
 
-除 `ping_host` 外，所有 SSH 类工具均支持 `ip_address / port / username / password`
-覆盖参数（**异构凭据**），缺省回落到环境变量——一个实例即可管理不同账密的多台主机。
+## Features
 
-## 双传输模式
+- 12 tools: one-shot command execution, systemd control, persistent PTY interactive sessions, SFTP file operations, cross-platform ping, plus **`execute_batch`** for concurrent multi-host execution.
+- **One binary, two transports**: `linux-mcp-toolkit` runs over stdio by default; the `http` subcommand starts Streamable HTTP with Bearer auth.
+- **Heterogeneous credentials**: every SSH tool accepts `ip_address / port / username / password` overrides falling back to env defaults — one instance manages many hosts with different accounts.
+- **Batch execution**: `execute_batch` runs the same command on a host list concurrently (default 8 workers, max 64) and aggregates a per-host ✅/⚠️/❌ table; a single host failure never affects the rest.
+- Secure HTTP daemon: fail-closed auth (non-loopback binds refuse to start without a token), constant-time token comparison, `/healthz` probe, graceful shutdown.
+- Sessions are keyed by `ip:port`, so multiple ports on the same host coexist; interactive sessions auto-create on first use.
 
-### stdio（默认，WorkBuddy 本地）
+## Quick start
 
-MCP 客户端直连**二进制文件**（不限平台：Linux/macOS 用 Releases 里的 tar.gz，Windows 用 zip 的 exe）：
+**Prebuilt binaries are published on the [Releases page](https://github.com/charlesqing/linux-mcp-toolkit/releases/latest)** for Linux (amd64/arm64), macOS (amd64/arm64) and Windows (amd64) — download, `chmod +x`, and run; each archive includes `.env.example` and a systemd unit example.
+
+Or build from source:
+
+```bash
+git clone https://github.com/charlesqing/linux-mcp-toolkit.git
+cd linux-mcp-toolkit
+
+go build -trimpath \
+  -ldflags "-X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=1.1.0" \
+  -o dist/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
+./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.1.0
+```
+
+## Deployment
+
+The same binary supports both transports — pick one based on your client:
+
+- **stdio**: the MCP client launches the binary directly. Best for local clients (WorkBuddy, Claude Desktop, Cursor, Cline, etc.). No network exposure.
+- **Streamable HTTP**: the binary runs as an HTTP service on a jump host and clients connect to `http://host:port/mcp`. Best for shared/remote deployments and for managing a fleet of hosts — the service dials SSH from one place.
+
+### 1. stdio mode (local MCP clients)
+
+Point the MCP client at the binary — whatever your platform is (Linux, macOS or Windows; no `.exe` required in the config):
 
 ```json
 {
   "mcpServers": {
     "linux-mcp-toolkit": {
       "command": "/opt/linux-mcp/linux-mcp-toolkit",
-      "env": { "HOST": "192.168.0.123", "PORT": "22", "USERNAME": "root", "PASSWORD": "..." }
+      "env": {
+        "HOST": "192.168.0.123",
+        "PORT": "22",
+        "USERNAME": "root",
+        "PASSWORD": "replace-with-your-password"
+      }
     }
   }
 }
 ```
 
-> Release 产物覆盖 linux amd64/arm64、darwin amd64/arm64、windows amd64。
+Precedence: explicit tool arguments > environment variables > defaults, same as the Python original.
 
-### Streamable HTTP（共享守护进程）
+### 2. Streamable HTTP mode (shared daemon / fleet management)
+
+Start the service with the `http` subcommand:
 
 ```bash
-# 跳板机上启动（默认 127.0.0.1:9210/mcp；非 loopback 绑定必须带 token，拒绝裸奔）
-linux-mcp-toolkit http --host 0.0.0.0 --port 9210 --token <secret> [--stateless]
+HOST=192.168.0.123 USERNAME=root PASSWORD=... \
+LMT_HTTP_TOKEN=$(openssl rand -hex 32) \
+  linux-mcp-toolkit http --host 0.0.0.0 --port 9210 --stateless
 ```
 
-MCP 客户端配置（与 openobserve / docmost 同构）：
+Then configure the URL and auth header in any client that supports Streamable HTTP:
 
 ```json
 {
   "mcpServers": {
     "linux-mcp-toolkit": {
-      "url": "http://<jump-host>:9210/mcp",
-      "headers": { "Authorization": "Bearer <secret>" }
+      "url": "http://your-jump-host:9210/mcp",
+      "headers": { "Authorization": "Bearer <LMT_HTTP_TOKEN>" }
     }
   }
 }
 ```
 
-安全策略（参照 docmost-mcp-server）：
-- **fail closed**：非 loopback 绑定且无 token → 拒绝启动
-- Bearer token 常数时间比较（SHA-256 摘要，不泄漏长度）
-- 无 token 的 loopback 绑定拒绝带 X-Forwarded-For 的代理请求
-- `/healthz` 存活探针免鉴权；优雅关闭（SIGINT/SIGTERM，15s 宽限）
+Common flags and variables: `--host` (default `127.0.0.1`), `--port` (default `9210`), `--path` (default `/mcp`), `--stateless`, `LMT_HTTP_TOKEN` (required for non-loopback binds — refuses to start otherwise). Endpoints: `POST /mcp`, `GET /healthz`.
 
-`--stateless`：无 Mcp-Session-Id 会话跟踪，每个请求独立，适合多客户端/无粘性负载均衡。
+Security posture (modeled after [docmost-mcp-server](https://github.com/charlesqing/docmost-mcp-server)):
 
-## 批量管理示例
+- **Fail closed**: non-loopback bind without a token → startup refused.
+- Bearer token compared in constant time (SHA-256 digest; length never leaks).
+- Token-less loopback binds reject proxied requests carrying `X-Forwarded-For`.
+- `/healthz` is public for probes; graceful shutdown (SIGINT/SIGTERM, 15s grace).
+- `--stateless`: no `Mcp-Session-Id` tracking; each request is independent — fits multi-client and non-sticky load balancers.
+
+### 3. Linux server (systemd)
+
+The shipped `deploy/linux-mcp-toolkit.service` unit runs the HTTP daemon under a non-root user with hardening (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`). Keep the credentials and `LMT_HTTP_TOKEN` in an `EnvironmentFile` with `chmod 600` — never in the unit's `Environment=` (any local user can read it via `systemctl cat`).
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now linux-mcp-toolkit
+curl -s http://127.0.0.1:9210/healthz
+```
+
+### 4. Batch execution example
 
 ```
 execute_batch {
@@ -80,31 +114,66 @@ execute_batch {
   "timeout": 15,
   "max_parallel": 8,
   "hosts": [
-    {"ip_address": "192.168.0.123"},
-    {"ip_address": "10.0.0.5", "port": 2222, "username": "ops", "password": "***"},
-    {"ip_address": "10.0.0.6", "password": "***"}
+    { "ip_address": "192.168.0.123" },
+    { "ip_address": "10.0.0.5", "port": 2222, "username": "ops", "password": "***" },
+    { "ip_address": "10.0.0.6", "password": "***" }
   ]
 }
 ```
 
-返回逐台状态表（✅ exit=0 / ⚠️ exit≠0 / ❌ 失败原因），单台故障不影响其余主机。
+Returns a per-host status table (✅ exit=0 / ⚠️ exit≠0 / ❌ failure reason). Hosts without credentials fall back to the env defaults; a dead host is reported and skipped, never blocking the batch.
 
-## 构建
+## Tools
 
-```
-go build -ldflags "-s -w -X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=1.1.0" -o build/linux-mcp-toolkit.exe ./cmd/linux-mcp-toolkit
-```
+| Tool | Purpose |
+|---|---|
+| `connect_default_host` | Verify the default host with whoami / hostname / uptime |
+| `ping_host` | Cross-platform ping (Windows GBK output decoded to UTF-8) |
+| `execute_command` | One-shot command over a fresh SSH connection; returns exit code / stdout / stderr |
+| `execute_batch` | **Concurrent multi-host execution** of one command with per-host result aggregation |
+| `service_control` | systemctl start / stop / restart / status / enable / disable |
+| `create_interactive_session` | Open a persistent interactive SSH session (PTY) |
+| `execute_interactive_command` | Run a command in the session; `cd`/`export` state survives across calls; auto-creates the session |
+| `send_interactive_input` | Send input to an interactive command (password prompts, confirmations) |
+| `get_real_time_output` | Read the session's latest output |
+| `list_active_sessions` | List active sessions |
+| `close_session` | Close a session |
+| `file_operations` | read / write / create (SFTP, binary-safe) / list / exists |
 
-## 相对 Python 原版的改动
+Except `ping_host`, every SSH tool accepts `ip_address / port / username / password` overrides (**heterogeneous credentials**) falling back to env defaults.
 
-1. **文件写入改走 SFTP**：原版 `echo '...' > path` 拼接有命令注入/引号破坏风险，Go 版二进制安全。
-2. **提示符检测收紧**：原版只看输出后缀 `$ / # > `（命令输出以 `> ` 结尾会误判），Go 版检查最后一个非空行 + 400ms 静默窗口。
-3. **删除 `get_mcp_config()`**：原版遍历猜测 MCP 配置文件路径的冗余逻辑；env 注入即配置。
-4. 会话键从 `ip` 变为 `ip:port`（同机多端口可共存）。
-5. 新增 Streamable HTTP、`execute_batch`、全工具异构凭据、交互会话自动创建。
+## Configuration
 
-## 已知取舍
+Environment variables provide the default connection; tool arguments override them per call.
 
-- Host key 校验沿用原版 `AutoAddPolicy` 语义（接受任意 key），仅适合内网工具场景。
-- 密码走 env/参数明文（MCP 配置惯例），与原版一致。
-- 一次性命令每调用新拨 SSH 连接；主机数 <50 无感，上千台再考虑连接池。
+| Variable | Required | Description |
+|---|---|---|
+| `HOST` | yes | Default target host |
+| `PORT` | no | Default SSH port, default 22 |
+| `USERNAME` | yes | Default SSH user |
+| `PASSWORD` | yes | Default SSH password |
+| `LMT_HTTP_TOKEN` | HTTP mode | Bearer token for `/mcp`; mandatory for non-loopback binds |
+
+## Differences from the Python original
+
+1. **File writes moved to SFTP**: the original's `echo '...' > path` quoting risks command injection / quote corruption; the Go version is binary-safe.
+2. **Tighter prompt detection**: the original treats any output ending in `$ / # > ` as finished (command output ending in `> ` misfires); the Go version checks the last non-empty line plus a 400 ms idle window.
+3. **Removed `get_mcp_config()`**: the original walked guessed MCP config file paths; env injection is the configuration.
+4. Session keys changed from `ip` to `ip:port` (multiple ports per host coexist).
+5. Added Streamable HTTP, `execute_batch`, per-tool credential overrides, and interactive-session auto-creation.
+
+## Known trade-offs
+
+- Host key checking keeps the original's `AutoAddPolicy` semantics (accept any key) — suited to trusted internal networks.
+- Passwords travel in env/arguments as plaintext (common MCP config practice), same as the original.
+- One-shot commands dial a fresh SSH connection per call; imperceptible under ~50 hosts, consider a connection pool beyond that.
+
+## Documentation
+
+- [Landing site](https://charlesqing.github.io/linux-mcp-toolkit/) — features, quick start, deployment guide.
+- [Release runbook](RELEASE.zh-CN.md) — how to cut a release (tag push automation).
+- [Changelog](CHANGELOG.md) — version history.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
