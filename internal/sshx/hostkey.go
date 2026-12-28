@@ -127,7 +127,12 @@ func knownHostsState(path string) string {
 }
 
 func loadKnownHosts(path string) (ssh.HostKeyCallback, error) {
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+	// Treat any stat failure (missing file, parent path not a directory, ...)
+	// as "no known hosts yet". appendKnownHost will then either create the
+	// file or fall back to the in-memory pin; strict mode still rejects the
+	// unknown key. A file that exists but is malformed still fails closed in
+	// knownhosts.New.
+	if _, err := os.Stat(path); err != nil {
 		return func(string, net.Addr, ssh.PublicKey) error {
 			return &knownhosts.KeyError{}
 		}, nil
