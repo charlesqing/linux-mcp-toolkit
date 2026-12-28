@@ -9,7 +9,9 @@ package tools
 import (
 	"context"
 	"fmt"
+	"net"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,7 +27,17 @@ import (
 	"github.com/charlesqing/linux-mcp-toolkit/internal/sshx"
 )
 
-const maxReadBytes = 64 << 10 // SFTP read cap; tool output is trimmed further
+const (
+	maxReadBytes   = 64 << 10 // SFTP read cap; tool output is trimmed further
+	maxBatchHosts  = 256      // upper bound for one execute_batch call
+	maxCommandSecs = 300      // upper bound for explicit timeout arguments
+	maxPingCount   = 20
+)
+
+var (
+	pingHostRe    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$`)
+	serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,255}$`)
+)
 
 // authOf converts a resolved config into SSH credentials. Password and key
 // auth are both offered when present — the server picks what it supports.
@@ -79,7 +91,16 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			if host == "" {
 				return text("❌ 未提供host参数且未在环境变量或MCP配置中设置HOST"), nil
 			}
+			if err := validatePingHost(host); err != nil {
+				return text(fmt.Sprintf("Ping %s: ❌ %v", host, err)), nil
+			}
 			count := argInt(a, "count", 4)
+			if count < 1 {
+				count = 4
+			}
+			if count > maxPingCount {
+				count = maxPingCount
+			}
 
 			var cmd *exec.Cmd
 			var label string
@@ -143,13 +164,14 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			rcfg := resolve(cfg, argsOf(req))
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
 			command := argStr(argsOf(req), "command")
 			if command == "" {
 				return text("❌ command is required"), nil
 			}
-			timeout := time.Duration(argInt(argsOf(req), "timeout", 30)) * time.Second
+			a := argsOf(req)
+			timeout := timeoutOf(a, "timeout", 30)
 			cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 			defer cancel()
 
@@ -179,6 +201,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
 			mcp.WithString("service", mcp.Required(), mcp.Description("Service unit name, e.g. nginx")),
 			mcp.WithString("action", mcp.Required(), mcp.Description("One of: start, stop, restart, status, enable, disable")),
+			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 30)"), mcp.DefaultNumber(30)),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
 			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
@@ -198,17 +221,22 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			if service == "" {
 				return text("❌ service is required"), nil
 			}
+			if !serviceNameRe.MatchString(service) {
+				return text(fmt.Sprintf("❌ invalid systemd unit name: %q", service)), nil
+			}
 			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
-			command := fmt.Sprintf("systemctl %s %s", action, service)
+			command := fmt.Sprintf("systemctl %s %s", action, shellQuote(service))
+			cctx, cancel := context.WithTimeout(ctx, timeoutOf(a, "timeout", 30)+5*time.Second)
+			defer cancel()
 			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
 			if err != nil {
 				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
 			}
 			defer client.Close()
-			res, err := sshx.Run(ctx, client, command)
+			res, err := sshx.Run(cctx, client, command)
 			if err != nil {
 				return text(fmt.Sprintf("Command execution failed: %v\n%s%s", err, res.Stdout, res.Stderr)), nil
 			}
@@ -229,13 +257,13 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithArray("hosts", mcp.Required(), mcp.Items(map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"ip_address":      map[string]any{"type": "string"},
-					"port":            map[string]any{"type": "number"},
-					"username":        map[string]any{"type": "string"},
-					"password":        map[string]any{"type": "string"},
-					"private_key":     map[string]any{"type": "string", "description": "SSH private key PEM content"},
-					"key_path":        map[string]any{"type": "string", "description": "Path to an SSH private key file on this machine"},
-					"key_passphrase":  map[string]any{"type": "string", "description": "Passphrase for the private key, if encrypted"},
+					"ip_address":     map[string]any{"type": "string"},
+					"port":           map[string]any{"type": "number"},
+					"username":       map[string]any{"type": "string"},
+					"password":       map[string]any{"type": "string"},
+					"private_key":    map[string]any{"type": "string", "description": "SSH private key PEM content"},
+					"key_path":       map[string]any{"type": "string", "description": "Path to an SSH private key file on this machine"},
+					"key_passphrase": map[string]any{"type": "string", "description": "Passphrase for the private key, if encrypted"},
 				},
 				"required": []string{"ip_address"},
 			}), mcp.Description(`Host list, e.g. [{"ip_address":"192.168.0.123"},{"ip_address":"10.0.0.5","port":2222,"username":"ops","password":"..."}]`)),
@@ -251,12 +279,15 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			}
 			hosts, err := parseHosts(a["hosts"])
 			if err != nil {
-				return text("❌ hosts: "+err.Error()), nil
+				return text("❌ hosts: " + err.Error()), nil
 			}
 			if len(hosts) == 0 {
 				return text("❌ hosts is empty"), nil
 			}
-			timeout := time.Duration(argInt(a, "timeout", 30)) * time.Second
+			if len(hosts) > maxBatchHosts {
+				return text(fmt.Sprintf("❌ too many hosts (%d); max is %d", len(hosts), maxBatchHosts)), nil
+			}
+			timeout := timeoutOf(a, "timeout", 30)
 			maxp := argInt(a, "max_parallel", 8)
 			if maxp < 1 {
 				maxp = 1
@@ -265,18 +296,24 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				maxp = 64
 			}
 
+			// Fixed worker pool: at most maxp goroutines, no per-host burst.
 			results := make([]batchResult, len(hosts))
-			sem := make(chan struct{}, maxp)
+			jobs := make(chan int)
 			var wg sync.WaitGroup
-			for i, h := range hosts {
+			workers := min(maxp, len(hosts))
+			for w := 0; w < workers; w++ {
 				wg.Add(1)
-				go func(i int, h batchHost) {
+				go func() {
 					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-					results[i] = runBatchOne(ctx, cfg, h, command, timeout)
-				}(i, h)
+					for i := range jobs {
+						results[i] = runBatchOne(ctx, cfg, hosts[i], command, timeout)
+					}
+				}()
 			}
+			for i := range hosts {
+				jobs <- i
+			}
+			close(jobs)
 			wg.Wait()
 
 			var ok, failed int
@@ -320,9 +357,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			a := argsOf(req)
 			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
-			timeout := time.Duration(argInt(a, "timeout", 15)) * time.Second
+			timeout := timeoutOf(a, "timeout", 15)
 			return execOne(ctx, rcfg,
 				"uname -a && uptime && df -h / && free -h", timeout), nil
 		})
@@ -342,9 +379,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			a := argsOf(req)
 			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
-			timeout := time.Duration(argInt(a, "timeout", 15)) * time.Second
+			timeout := timeoutOf(a, "timeout", 15)
 			return execOne(ctx, rcfg,
 				"ip addr show && ip route && echo '--- resolv.conf ---' && cat /etc/resolv.conf", timeout), nil
 		})
@@ -369,9 +406,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			}
 			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
-			timeout := time.Duration(argInt(a, "timeout", 15)) * time.Second
+			timeout := timeoutOf(a, "timeout", 15)
 			command := fmt.Sprintf("ps -eo pid,ppid,user:12,%%cpu,%%mem,stat,etime,cmd | grep -F -- %s | grep -v grep", shellQuote(name))
 			return execOne(ctx, rcfg, command, timeout), nil
 		})
@@ -392,7 +429,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			rcfg := resolve(cfg, argsOf(req))
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
 			if sessions.Get(rcfg.Host, rcfg.Port) != nil {
 				return text(fmt.Sprintf("Interactive session already exists for %s. Session ID: %s:%d", rcfg.Host, rcfg.Host, rcfg.Port)), nil
@@ -440,7 +477,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			if command == "" {
 				return text("❌ command is required"), nil
 			}
-			timeout := time.Duration(argInt(a, "timeout", 30)) * time.Second
+			timeout := timeoutOf(a, "timeout", 30)
 			output, err := s.ExecuteCommand(command, timeout)
 			if err != nil {
 				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
@@ -466,7 +503,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
 			}
 			output := s.ReadNewOutput(2 * time.Second)
-			return text(fmt.Sprintf("Input sent: %s\nResponse:\n%s", input, output)), nil
+			return sendInputResult(input, output), nil
 		})
 
 	s.AddTool(
@@ -482,7 +519,14 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			if s == nil {
 				return text(fmt.Sprintf("No active session for %s", argStr(a, "ip_address"))), nil
 			}
-			duration := time.Duration(argInt(a, "duration", 5)) * time.Second
+			secs := argInt(a, "duration", 5)
+			if secs < 1 {
+				secs = 5
+			}
+			if secs > 60 {
+				secs = 60
+			}
+			duration := time.Duration(secs) * time.Second
 			output := s.ReadNewOutput(duration)
 			return text(fmt.Sprintf("Real-time output (%ds):\n%s", int(duration.Seconds()), output)), nil
 		})
@@ -527,6 +571,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithString("path", mcp.Required(), mcp.Description("Absolute remote path")),
 			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
 			mcp.WithString("content", mcp.Description("File content for write/create")),
+			mcp.WithNumber("timeout", mcp.Description("Seconds before a list operation is killed (default 30)"), mcp.DefaultNumber(30)),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
 			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
@@ -538,7 +583,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			a := argsOf(req)
 			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
-				return text("❌ "+err.Error()), nil
+				return text("❌ " + err.Error()), nil
 			}
 			op := argStr(a, "operation")
 			path := argStr(a, "path")
@@ -547,6 +592,8 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			}
 			content := argStr(a, "content")
 
+			fctx, cancel := context.WithTimeout(ctx, timeoutOf(a, "timeout", 30)+5*time.Second)
+			defer cancel()
 			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
 			if err != nil {
 				return text(fmt.Sprintf("File operation failed: %v", err)), nil
@@ -560,7 +607,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 					return text(fmt.Sprintf("File operation failed: %v", err)), nil
 				}
 				if len(data) > 3000 {
-					data = data[:3000] + "..."
+					data = string(sshx.ValidUTF8Prefix([]byte(data[:3000]))) + "..."
 				}
 				return text(data), nil
 			case "write", "create":
@@ -575,7 +622,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				}
 				return text("File created at: " + path), nil
 			case "list":
-				res, err := sshx.Run(ctx, client, "ls -la "+shellQuote(path))
+				res, err := sshx.Run(fctx, client, "ls -la "+shellQuote(path))
 				if err != nil {
 					return text(fmt.Sprintf("File operation failed: %v\n%s%s", err, res.Stdout, res.Stderr)), nil
 				}
@@ -632,6 +679,12 @@ func text(s string) *mcp.CallToolResult {
 	return mcp.NewToolResultText(s)
 }
 
+// sendInputResult never echoes input_text back: it commonly carries passwords
+// or confirmation tokens for interactive prompts.
+func sendInputResult(input, output string) *mcp.CallToolResult {
+	return text(fmt.Sprintf("Input sent (%d characters)\nResponse:\n%s", len([]rune(input)), output))
+}
+
 func errNote(stderr string) string {
 	if stderr == "" {
 		return ""
@@ -653,17 +706,47 @@ func resolve(cfg config.Config, args map[string]any) config.Config {
 	)
 }
 
-// hostPort normalises a session key ("192.168.0.123" or "192.168.0.123:22").
+// hostPort normalises a session key ("192.168.0.123", "192.168.0.123:22",
+// "[::1]:2222" or a bare IPv6 address like "::1").
 func hostPort(v string, cfg config.Config) (string, int) {
+	v = strings.TrimSpace(v)
 	if v == "" {
 		return cfg.Host, cfg.Port
 	}
-	if h, p, ok := strings.Cut(v, ":"); ok {
-		if n, err := strconv.Atoi(p); err == nil {
-			return h, n
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n < 65536 {
+			return strings.Trim(h, "[]"), n
 		}
 	}
+	if net.ParseIP(v) != nil {
+		return v, cfg.Port
+	}
 	return v, cfg.Port
+}
+
+// validatePingHost rejects option-like or metacharacter-bearing host strings
+// before passing them as an argv element to the system ping binary.
+func validatePingHost(host string) error {
+	host = strings.TrimSpace(host)
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if len(host) > 253 || !pingHostRe.MatchString(host) {
+		return fmt.Errorf("invalid host %q: expected a hostname or IP address", host)
+	}
+	return nil
+}
+
+// timeoutOf returns a clamped timeout from a tool's timeout argument.
+func timeoutOf(args map[string]any, key string, defSec int) time.Duration {
+	secs := argInt(args, key, defSec)
+	if secs < 1 {
+		secs = defSec
+	}
+	if secs > maxCommandSecs {
+		secs = maxCommandSecs
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // shellQuote single-quotes a path for shell use.
@@ -780,7 +863,8 @@ func trimOutput(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + fmt.Sprintf("\n… (truncated, %d total bytes)", len(s))
+	cut := string(sshx.ValidUTF8Prefix([]byte(s[:max])))
+	return cut + fmt.Sprintf("\n… (truncated, %d total bytes)", len(s))
 }
 
 func argStr(args map[string]any, key string) string {

@@ -71,6 +71,52 @@ func TestBearerGuardNoTokenRejectsForwarded(t *testing.T) {
 	}
 }
 
+func TestOriginAllowed(t *testing.T) {
+	good := []struct{ origin, host string }{
+		{"", "192.168.0.123:9210"}, // non-browser MCP clients omit Origin
+		{"http://192.168.0.123:9210", "192.168.0.123:9210"},
+		{"https://mcp.example.com", "mcp.example.com"},
+	}
+	for _, c := range good {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.Header.Set("Origin", c.origin)
+		r.Host = c.host
+		if !originAllowed(r) {
+			t.Errorf("originAllowed(%q, host=%q) should be true", c.origin, c.host)
+		}
+	}
+	bad := []struct{ origin, host string }{
+		{"http://evil.example.com", "192.168.0.123:9210"},
+		{"null", "192.168.0.123:9210"},
+		{"http://192.168.0.123:9210/evil", "192.168.0.123:9210"},
+		{"ftp://192.168.0.123:9210", "192.168.0.123:9210"},
+	}
+	for _, c := range bad {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.Header.Set("Origin", c.origin)
+		r.Host = c.host
+		if originAllowed(r) {
+			t.Errorf("originAllowed(%q, host=%q) should be false", c.origin, c.host)
+		}
+	}
+}
+
+func TestBearerGuardRejectsCrossOrigin(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	h := bearerGuard("tok", next)
+	r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	r.Host = "192.168.0.123:9210"
+	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Origin", "http://evil.example.com")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("cross-origin with valid token = %d, want 403", w.Code)
+	}
+}
+
 func TestIsLoopbackHost(t *testing.T) {
 	for _, c := range []string{"127.0.0.1", "localhost", "::1", ""} {
 		if !isLoopbackHost(c) {

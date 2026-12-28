@@ -81,22 +81,30 @@ func main() {
 
 // runHTTP parses http-subcommand flags and serves Streamable HTTP.
 func runHTTP(s *server.MCPServer, args []string) error {
-	fs := flag.NewFlagSet("http", flag.ExitOnError)
+	opts, err := parseHTTPFlags(args)
+	if err != nil {
+		return err
+	}
+	return transport.RunHTTP(opts, s)
+}
+
+func parseHTTPFlags(args []string) (transport.HTTPOptions, error) {
+	fs := flag.NewFlagSet("http", flag.ContinueOnError)
 	host := fs.String("host", envOr("LMT_HTTP_HOST", "127.0.0.1"), "bind host")
 	port := fs.Int("port", envIntOr("LMT_HTTP_PORT", 9210), "bind port")
 	path := fs.String("path", envOr("LMT_HTTP_PATH", "/mcp"), "MCP endpoint path")
 	token := fs.String("token", strings.TrimSpace(os.Getenv("LMT_HTTP_TOKEN")), "Bearer token (required off-loopback)")
 	stateless := fs.Bool("stateless", false, "serve stateless sessions")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return transport.HTTPOptions{}, err
 	}
-	return transport.RunHTTP(transport.HTTPOptions{
+	return transport.HTTPOptions{
 		Host:      *host,
 		Port:      *port,
 		Path:      *path,
 		Token:     *token,
 		Stateless: *stateless,
-	}, s)
+	}, nil
 }
 
 func envOr(name, fallback string) string {

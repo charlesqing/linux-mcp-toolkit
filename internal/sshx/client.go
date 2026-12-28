@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -16,21 +18,22 @@ import (
 const dialTimeout = 10 * time.Second
 
 // Dial opens an SSH connection with the given credentials (password, private
-// key or both). Host key checking is disabled on purpose: the Python original
-// used AutoAddPolicy (trust on first use, never persisted), which for LAN
-// tooling is equivalent to accepting any key.
+// key or both). Host keys are verified against known_hosts with TOFU for new
+// hosts, or strictly when LMT_STRICT_HOST_KEY is enabled; a changed key is
+// always rejected (see hostkey.go).
 func Dial(host string, port int, auth Auth) (*ssh.Client, error) {
 	methods, err := auth.methods()
 	if err != nil {
 		return nil, err
 	}
+	path, strict := hostKeySettings()
 	cfg := &ssh.ClientConfig{
 		User:            auth.Username,
 		Auth:            methods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: verifierFor(path, strict).callback(),
 		Timeout:         dialTimeout,
 	}
-	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	return ssh.Dial("tcp", addr, cfg)
 }
 
@@ -83,17 +86,25 @@ func Run(ctx context.Context, client *ssh.Client, command string) (ExecResult, e
 	}
 }
 
-// buf is a concurrency-safe byte accumulator.
+// buf is a concurrency-safe byte accumulator: stdout and stderr are written
+// by separate goroutines inside x/crypto/ssh.
 type buf struct {
-	b []byte
+	mu sync.Mutex
+	b  []byte
 }
 
 func (w *buf) Write(p []byte) (int, error) {
+	w.mu.Lock()
 	w.b = append(w.b, p...)
+	w.mu.Unlock()
 	return len(p), nil
 }
 
-func (w *buf) String() string { return string(w.b) }
+func (w *buf) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return string(w.b)
+}
 
 // ReadFile downloads a file via SFTP, capped at maxBytes to keep tool output
 // bounded.

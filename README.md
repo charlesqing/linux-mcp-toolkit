@@ -93,7 +93,9 @@ Security posture (modeled after [docmost-mcp-server](https://github.com/charlesq
 
 - **Fail closed**: non-loopback bind without a token → startup refused.
 - Bearer token compared in constant time (SHA-256 digest; length never leaks).
+- Cross-origin `Origin` headers that do not match `Host` are rejected (403), blocking browser-based DNS-rebinding / CSRF-style calls.
 - Token-less loopback binds reject proxied requests carrying `X-Forwarded-For`.
+- **SSH host key verification**: keys in `known_hosts` are checked on every connection and a changed key is always refused; unknown hosts use TOFU (or strict mode with `LMT_STRICT_HOST_KEY=1`).
 - `/healthz` is public for probes; graceful shutdown (SIGINT/SIGTERM, 15s grace).
 - `--stateless`: no `Mcp-Session-Id` tracking; each request is independent — fits multi-client and non-sticky load balancers.
 
@@ -151,14 +153,16 @@ Environment variables provide the default connection; tool arguments override th
 
 | Variable | Required | Description |
 |---|---|---|
-| `HOST` | yes | Default target host |
-| `PORT` | no | Default SSH port, default 22 |
-| `USERNAME` | yes | Default SSH user |
-| `PASSWORD` | with keys | Default SSH password (optional when `PRIVATE_KEY`/`KEY_PATH` is set) |
-| `PRIVATE_KEY` | no | SSH private key PEM content |
-| `KEY_PATH` | no | Path to an SSH private key file on the machine running this server |
-| `KEY_PASSPHRASE` | no | Passphrase for the private key, if encrypted |
+| `HOST` / `LMT_HOST` | yes | Default target host (`LMT_` wins when both set) |
+| `PORT` / `LMT_PORT` | no | Default SSH port, default 22 |
+| `USERNAME` / `LMT_USERNAME` | yes | Default SSH user; prefer `LMT_USERNAME` on Windows (where `USERNAME` is an OS variable) |
+| `PASSWORD` / `LMT_PASSWORD` | with keys | Default SSH password (optional when `PRIVATE_KEY`/`KEY_PATH` is set) |
+| `PRIVATE_KEY` / `LMT_PRIVATE_KEY` | no | SSH private key PEM content |
+| `KEY_PATH` / `LMT_KEY_PATH` | no | Path to an SSH private key file on the machine running this server |
+| `KEY_PASSPHRASE` / `LMT_KEY_PASSPHRASE` | no | Passphrase for the private key, if encrypted |
 | `LMT_HTTP_TOKEN` | HTTP mode | Bearer token for `/mcp`; mandatory for non-loopback binds |
+| `LMT_KNOWN_HOSTS` | no | known_hosts path (default `~/.ssh/known_hosts`); changed keys always rejected |
+| `LMT_STRICT_HOST_KEY` | no | `1`/`true` disables TOFU and requires pre-registered host keys |
 
 At least one credential is required: password, private key, or both.
 

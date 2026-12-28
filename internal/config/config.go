@@ -1,16 +1,22 @@
 // Package config loads connection defaults from environment variables.
 //
-// Precedence everywhere: explicit tool argument > env (HOST/PORT/USERNAME/
-// PASSWORD/PRIVATE_KEY/KEY_PATH/KEY_PASSPHRASE) > built-in default. The
-// Python original also scraped MCP config JSON files as a fallback; that path
-// is gone on purpose — WorkBuddy (and any compliant MCP host) injects the
+// Precedence everywhere: explicit tool argument > LMT_* env > legacy env
+// (HOST/PORT/USERNAME/PASSWORD/PRIVATE_KEY/KEY_PATH/KEY_PASSPHRASE) > built-in
+// default. The LMT_ prefix is recommended on Windows, where USERNAME is a
+// system variable set to the OS account name; it is ignored there unless a
+// default SSH target is configured.
+//
+// The Python original also scraped MCP config JSON files as a fallback; that
+// path is gone on purpose — WorkBuddy (and any compliant MCP host) injects the
 // same values via the `env` block.
 package config
 
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -30,27 +36,39 @@ type Config struct {
 	KeyPassphrase string // for encrypted keys (KEY_PASSPHRASE)
 }
 
+// envFirst returns the first non-empty environment variable from names.
+func envFirst(names ...string) string {
+	for _, n := range names {
+		if v := strings.TrimSpace(os.Getenv(n)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // Load reads defaults from the process environment.
 func Load() Config {
+	host := envFirst("LMT_HOST", "HOST")
+	username := envFirst("LMT_USERNAME", "USERNAME")
+	// Windows always defines USERNAME (the OS account, e.g. Administrator).
+	// Do not let that leak in as an SSH username when no default host was
+	// configured; explicit LMT_USERNAME or per-call username still wins.
+	if runtime.GOOS == "windows" && host == "" && os.Getenv("LMT_USERNAME") == "" {
+		username = ""
+	}
 	cfg := Config{
-		Host:          os.Getenv("HOST"),
+		Host:          host,
 		Port:          defaultPort,
-		Username:      os.Getenv("USERNAME"),
-		KeyPassphrase: os.Getenv("KEY_PASSPHRASE"),
+		Username:      username,
+		KeyPassphrase: envFirst("LMT_KEY_PASSPHRASE", "KEY_PASSPHRASE"),
 	}
 	if cfg.Username == "" {
 		cfg.Username = defaultUsername
 	}
-	if pw := os.Getenv("PASSWORD"); pw != "" {
-		cfg.Password = pw
-	}
-	if key := os.Getenv("PRIVATE_KEY"); key != "" {
-		cfg.PrivateKey = key
-	}
-	if p := os.Getenv("KEY_PATH"); p != "" {
-		cfg.KeyPath = p
-	}
-	if raw := os.Getenv("PORT"); raw != "" {
+	cfg.Password = envFirst("LMT_PASSWORD", "PASSWORD")
+	cfg.PrivateKey = envFirst("LMT_PRIVATE_KEY", "PRIVATE_KEY")
+	cfg.KeyPath = envFirst("LMT_KEY_PATH", "KEY_PATH")
+	if raw := envFirst("LMT_PORT", "PORT"); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v > 0 && v < 65536 {
 			cfg.Port = v
 		}
@@ -91,6 +109,9 @@ func (c Config) Resolve(host string, port int, username, password, privateKey, k
 func (c Config) Validate() error {
 	if c.Host == "" {
 		return fmt.Errorf("no target host: pass ip_address or set HOST in the MCP server env")
+	}
+	if c.Port <= 0 || c.Port >= 65536 {
+		return fmt.Errorf("invalid SSH port %d", c.Port)
 	}
 	if c.Password == "" && c.PrivateKey == "" && c.KeyPath == "" {
 		return fmt.Errorf("no credentials: pass password or private_key/key_path (or set PASSWORD/PRIVATE_KEY/KEY_PATH env)")

@@ -1,9 +1,16 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
+	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/charlesqing/linux-mcp-toolkit/internal/config"
+	"github.com/charlesqing/linux-mcp-toolkit/internal/sshx"
 )
 
 func TestArgStr(t *testing.T) {
@@ -105,6 +112,119 @@ func TestDecodeLocal(t *testing.T) {
 	gbk := []byte{0xD6, 0xD0, 0xCE, 0xC4}
 	if got := decodeLocal(string(gbk)); got != "中文" {
 		t.Errorf("decodeLocal gbk = %q", got)
+	}
+}
+
+func TestHostPortIPv6(t *testing.T) {
+	cfg := config.Config{Host: "10.0.0.1", Port: 22}
+	cases := []struct {
+		in   string
+		host string
+		port int
+	}{
+		{"::1", "::1", 22},
+		{"[::1]:2222", "::1", 2222},
+		{"2001:db8::1", "2001:db8::1", 22},
+		{"192.168.0.123:2200", "192.168.0.123", 2200},
+	}
+	for _, c := range cases {
+		h, p := hostPort(c.in, cfg)
+		if h != c.host || p != c.port {
+			t.Errorf("hostPort(%q) = %s:%d, want %s:%d", c.in, h, p, c.host, c.port)
+		}
+	}
+}
+
+func TestValidatePingHost(t *testing.T) {
+	for _, good := range []string{"192.168.0.123", "::1", "example.com", "a", "host-1.local"} {
+		if err := validatePingHost(good); err != nil {
+			t.Errorf("validatePingHost(%q) = %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", "-n 100", "8.8.8.8; id", "host name", "--help", strings.Repeat("a", 254)} {
+		if err := validatePingHost(bad); err == nil {
+			t.Errorf("validatePingHost(%q) should fail", bad)
+		}
+	}
+}
+
+func TestServiceNameValidation(t *testing.T) {
+	for _, good := range []string{"nginx", "nginx.service", "zabbix-agent@1", "docker"} {
+		if !serviceNameRe.MatchString(good) {
+			t.Errorf("serviceNameRe should accept %q", good)
+		}
+	}
+	for _, bad := range []string{"nginx; id", "-foo", "a b", "$(id)", "nginx\nreboot"} {
+		if serviceNameRe.MatchString(bad) {
+			t.Errorf("serviceNameRe should reject %q", bad)
+		}
+	}
+}
+
+func TestTrimOutputUTF8(t *testing.T) {
+	s := strings.Repeat("中文", 20)
+	got := trimOutput(s, 15)
+	if strings.ContainsRune(got, utf8.RuneError) {
+		t.Errorf("trimOutput produced U+FFFD: %q", got)
+	}
+	if !strings.Contains(got, "truncated") {
+		t.Errorf("trimOutput should mark truncation: %q", got)
+	}
+}
+
+func TestTimeoutOf(t *testing.T) {
+	args := map[string]any{"t": float64(9999), "low": float64(-3), "bad": "x"}
+	if got := timeoutOf(args, "t", 30); got.Seconds() != maxCommandSecs {
+		t.Errorf("timeoutOf high = %v", got)
+	}
+	if got := timeoutOf(args, "low", 30); got.Seconds() != 30 {
+		t.Errorf("timeoutOf low = %v", got)
+	}
+	if got := timeoutOf(args, "bad", 15); got.Seconds() != 15 {
+		t.Errorf("timeoutOf default = %v", got)
+	}
+}
+
+func TestSendInputResultHidesSecret(t *testing.T) {
+	res := sendInputResult("super-secret-password", "Successfully authenticated\n")
+	raw, _ := json.Marshal(res)
+	if strings.Contains(string(raw), "super-secret-password") {
+		t.Errorf("sendInputResult echoed the secret: %s", raw)
+	}
+	if !strings.Contains(string(raw), "21 characters") || !strings.Contains(string(raw), "Successfully authenticated") {
+		t.Errorf("sendInputResult missing length/response: %s", raw)
+	}
+}
+
+// Tool-level guards must fire before any SSH dial happens.
+func TestToolCallInputGuards(t *testing.T) {
+	s := server.NewMCPServer("test", "test")
+	RegisterAll(s, config.Config{Host: "127.0.0.1", Port: 22, Username: "root", Password: "x"}, sshx.NewManager())
+
+	tooMany := make([]map[string]any, maxBatchHosts+1)
+	for i := range tooMany {
+		tooMany[i] = map[string]any{"ip_address": "127.0.0.1"}
+	}
+	cases := []struct {
+		name   string
+		params map[string]any
+		want   string
+	}{
+		{"service_control", map[string]any{"service": "nginx; id", "action": "restart"}, "invalid systemd unit name"},
+		{"ping_host", map[string]any{"host": "-n 100"}, "invalid host"},
+		{"execute_batch", map[string]any{"command": "true", "hosts": tooMany}, "too many hosts"},
+	}
+	for _, c := range cases {
+		call := map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": c.name, "arguments": c.params},
+		}
+		raw, _ := json.Marshal(call)
+		resp := s.HandleMessage(context.Background(), raw)
+		out, _ := json.Marshal(resp)
+		if !strings.Contains(string(out), c.want) {
+			t.Errorf("%s guard did not fire: %s", c.name, out)
+		}
 	}
 }
 

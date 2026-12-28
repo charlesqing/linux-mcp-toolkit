@@ -93,7 +93,9 @@ LMT_HTTP_TOKEN=$(openssl rand -hex 32) \
 
 - **fail closed**：非 loopback 绑定且无 token → 拒绝启动。
 - Bearer token 常数时间比较（SHA-256 摘要，不泄漏长度）。
+- 校验 `Origin`：与 `Host` 不一致的跨源请求直接拒绝（403），防浏览器 DNS rebinding / 跨源调用。
 - 无 token 的 loopback 绑定拒绝带 `X-Forwarded-For` 的代理请求。
+- **SSH 主机密钥校验**：`known_hosts` 中的密钥每次连接都会比对，密钥变更一律拒绝；未知主机默认 TOFU 首次信任，可用 `LMT_STRICT_HOST_KEY=1` 关闭。
 - `/healthz` 探针免鉴权；优雅关闭（SIGINT/SIGTERM，15s 宽限）。
 - `--stateless`：不跟踪 `Mcp-Session-Id`，每个请求独立——适合多客户端与无粘性负载均衡。
 
@@ -151,14 +153,16 @@ execute_batch {
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `HOST` | 是 | 默认目标主机 |
-| `PORT` | 否 | 默认 SSH 端口，默认 22 |
-| `USERNAME` | 是 | 默认 SSH 用户 |
-| `PASSWORD` | 有密钥时 | 默认 SSH 密码（设置了 `PRIVATE_KEY`/`KEY_PATH` 时可不填） |
-| `PRIVATE_KEY` | 否 | SSH 私钥 PEM 内容 |
-| `KEY_PATH` | 否 | SSH 私钥文件路径（本机路径） |
-| `KEY_PASSPHRASE` | 否 | 私钥口令（加密密钥时） |
+| `HOST` / `LMT_HOST` | 是 | 默认目标主机（`LMT_` 优先） |
+| `PORT` / `LMT_PORT` | 否 | 默认 SSH 端口，默认 22 |
+| `USERNAME` / `LMT_USERNAME` | 是 | 默认 SSH 用户；Windows 上建议用 `LMT_USERNAME`（`USERNAME` 是系统变量） |
+| `PASSWORD` / `LMT_PASSWORD` | 有密钥时 | 默认 SSH 密码（设置了 `PRIVATE_KEY`/`KEY_PATH` 时可不填） |
+| `PRIVATE_KEY` / `LMT_PRIVATE_KEY` | 否 | SSH 私钥 PEM 内容 |
+| `KEY_PATH` / `LMT_KEY_PATH` | 否 | SSH 私钥文件路径（本机路径） |
+| `KEY_PASSPHRASE` / `LMT_KEY_PASSPHRASE` | 否 | 私钥口令（加密密钥时） |
 | `LMT_HTTP_TOKEN` | HTTP 模式 | `/mcp` 的 Bearer token；非 loopback 绑定必填 |
+| `LMT_KNOWN_HOSTS` | 否 | known_hosts 路径（默认 `~/.ssh/known_hosts`）；密钥变更一律拒绝 |
+| `LMT_STRICT_HOST_KEY` | 否 | `1`/`true` 关闭 TOFU，要求所有主机预先登记密钥 |
 
 至少需要一种凭据：密码、私钥，或两者都配。
 

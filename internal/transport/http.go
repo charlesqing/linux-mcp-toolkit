@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
@@ -94,12 +95,18 @@ func RunHTTP(opts HTTPOptions, s *server.MCPServer) error {
 	}
 }
 
-// bearerGuard enforces Bearer auth when a token is configured. Without a
-// token (loopback-only binds) requests are passed through, but proxy-forwarded
-// requests are rejected so a reverse proxy cannot silently become a trust
-// boundary.
+// bearerGuard enforces same-origin checks and Bearer auth when a token is
+// configured. Without a token (loopback-only binds) requests are passed
+// through, but proxy-forwarded requests are rejected so a reverse proxy cannot
+// silently become a trust boundary.
 func bearerGuard(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !originAllowed(r) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":"forbidden: cross-origin request"}`)
+			return
+		}
 		if token != "" {
 			m := bearerRe.FindStringSubmatch(r.Header.Get("Authorization"))
 			if m == nil || !tokenEqual(m[1], token) {
@@ -124,6 +131,21 @@ func tokenEqual(supplied, configured string) bool {
 	sup := sha256.Sum256([]byte(strings.TrimSpace(supplied)))
 	cfg := sha256.Sum256([]byte(configured))
 	return subtle.ConstantTimeCompare(sup[:], cfg[:]) == 1
+}
+
+// originAllowed blocks browser cross-origin (and DNS-rebinding style) requests
+// while leaving non-browser MCP clients, which normally omit Origin, alone.
+func originAllowed(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func hasForwardedHeaders(h http.Header) bool {

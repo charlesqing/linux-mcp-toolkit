@@ -1,5 +1,47 @@
 # Changelog
 
+## [1.2.1] — 2026-12-28
+
+Security and reliability fixes from the v1.2.0 code review.
+
+### Security
+
+- **SSH host key verification** replaces `ssh.InsecureIgnoreHostKey()`: keys in
+  `known_hosts` (`LMT_KNOWN_HOSTS`, default `~/.ssh/known_hosts`) are verified
+  on every connection, a changed key is always rejected, and unknown hosts
+  follow TOFU (disabled by `LMT_STRICT_HOST_KEY=1`).
+- `service_control` validates the systemd unit name and shell-quotes it,
+  closing a command-injection path.
+- `ping_host` validates the target host against option injection and clamps
+  echo count to 1–20; `execute_batch` caps host lists at 256.
+- Streamable HTTP rejects cross-origin `Origin` headers that do not match
+  `Host`.
+- `send_interactive_input` no longer echoes `input_text` (often a password)
+  in its response.
+- Windows no longer inherits the OS `USERNAME` variable as an SSH default
+  unless a default host is configured; `LMT_*` env aliases take precedence
+  over legacy names everywhere.
+
+### Fixed
+
+- `ReadNewOutput` accumulated output across polling ticks instead of
+  overwriting it each tick; its cursor stays in sync with `ExecuteCommand`.
+- Interactive session output is bounded at 1 MiB and evicted on UTF-8 rune
+  boundaries; truncated output no longer produces U+FFFD replacement chars.
+- `service_control` and `file_operations` now enforce a default 30 s timeout
+  (configurable via `timeout`), and command/ping timeouts are clamped.
+- `execute_batch` uses a fixed worker pool instead of spawning one goroutine
+  per host; IPv6 session keys and `host:port` parsing are handled with
+  `net.SplitHostPort` / `net.JoinHostPort`.
+- `sshx.Run` output accumulator is mutex-protected against concurrent
+  stdout/stderr writes.
+
+### Tests
+
+- Added regression tests for host key verification, interactive buffer/cursor
+  behavior, UTF-8 truncation, input validation, config precedence, HTTP
+  origin checks and CLI flag parsing.
+
 ## [1.2.0] — 2026-12-20
 
 ### Added

@@ -14,6 +14,8 @@ Group=linux-mcp
 # EnvironmentFile keeps the credential guarantee regardless of cwd.
 # .env: chmod 600, owner linux-mcp. It must define at least HOST/USERNAME/
 # PASSWORD plus LMT_HTTP_TOKEN (non-loopback binds refuse to start without it).
+# With ProtectHome=true, set LMT_KNOWN_HOSTS to a writable path under
+# /opt/linux-mcp (owned by linux-mcp) so host keys persist across restarts.
 WorkingDirectory=/opt/linux-mcp
 EnvironmentFile=/opt/linux-mcp/.env
 ExecStart=/opt/linux-mcp/linux-mcp-toolkit http --host 0.0.0.0 --port 9210
