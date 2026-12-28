@@ -31,7 +31,15 @@ func Dial(host string, port int, auth Auth) (*ssh.Client, error) {
 		User:            auth.Username,
 		Auth:            methods,
 		HostKeyCallback: verifierFor(path, strict).callback(),
-		Timeout:         dialTimeout,
+		// Prefer ed25519 so verification matches the key ssh-keyscan and
+		// OpenSSH normally record, even on hosts that also offer RSA/ECDSA.
+		HostKeyAlgorithms: []string{
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256,
+			ssh.KeyAlgoRSASHA512,
+			ssh.KeyAlgoRSASHA256,
+		},
+		Timeout: dialTimeout,
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	return ssh.Dial("tcp", addr, cfg)

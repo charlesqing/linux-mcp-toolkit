@@ -1,7 +1,9 @@
 package sshx
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"net"
 	"os"
@@ -110,6 +112,42 @@ func TestHostKeyUnwritablePinsInMemory(t *testing.T) {
 	if err := cb("[::1]:2222", remote, k2); err == nil ||
 		!strings.Contains(err.Error(), "host key mismatch") {
 		t.Fatalf("changed key must be rejected even with memory pin, got %v", err)
+	}
+}
+
+func TestHostKeyAdditionalAlgorithmTOFU(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecSigner, err := ssh.NewSignerFromKey(ecPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := "10.0.0.7:22"
+	remote := testRemote(addr)
+	if err := appendKnownHost(path, knownhostsLine(addr, ecSigner.PublicKey())); err != nil {
+		t.Fatal(err)
+	}
+	ed1 := hostSigner(t).PublicKey()
+	ed2 := hostSigner(t).PublicKey()
+	// An additional key algorithm on a known host is learned via TOFU.
+	if err := verifierFor(path, false).callback()(addr, remote, ed1); err != nil {
+		t.Fatalf("additional algorithm TOFU: %v", err)
+	}
+	// Changing that algorithm's key afterwards is still rejected.
+	if err := verifierFor(path, false).callback()(addr, remote, ed2); err == nil ||
+		!strings.Contains(err.Error(), "host key mismatch") {
+		t.Fatalf("changed same-algorithm key should be rejected, got %v", err)
+	}
+	// Strict mode must reject an unlisted algorithm.
+	strictPath := filepath.Join(t.TempDir(), "known_hosts")
+	if err := appendKnownHost(strictPath, knownhostsLine(addr, ecSigner.PublicKey())); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifierFor(strictPath, true).callback()(addr, remote, ed1); err == nil {
+		t.Fatal("strict mode should reject an unlisted key algorithm")
 	}
 }
 

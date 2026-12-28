@@ -90,12 +90,25 @@ func (v *hostKeyVerifier) callback() ssh.HostKeyCallback {
 			return err
 		}
 		if len(ke.Want) > 0 {
-			return fmt.Errorf("host key mismatch for %s: remote key changed; refusing to connect (check %s)", addr, v.path)
+			sameAlgo := false
+			for _, want := range ke.Want {
+				if want.Key.Type() == key.Type() {
+					sameAlgo = true
+					break
+				}
+			}
+			// A different key for an algorithm already recorded is a real
+			// change (MITM) and always refused. A host presenting an additional
+			// algorithm (e.g. ed25519 alongside an older RSA entry) is handled
+			// below as TOFU unless strict mode is enabled.
+			if sameAlgo || v.strict {
+				return fmt.Errorf("host key mismatch for %s: remote key changed; refusing to connect (check %s)", addr, v.path)
+			}
 		}
 
-		// Host is not yet known. Never bypass an explicit strict policy.
+		// Host (or this key algorithm) is not yet known. Never bypass strict.
 		line := knownhosts.Line([]string{knownhosts.Normalize(addr)}, key)
-		if pin, ok := v.pinned[addr]; ok && pin != line {
+		if pin, ok := v.pinned[addr+"|"+key.Type()]; ok && pin != line {
 			return fmt.Errorf("host key mismatch for %s: remote key changed since the first connection", addr)
 		}
 		if v.strict {
@@ -104,10 +117,10 @@ func (v *hostKeyVerifier) callback() ssh.HostKeyCallback {
 		if err := appendKnownHost(v.path, line); err != nil {
 			// Cannot persist (e.g. ProtectHome/read-only filesystem): pin in
 			// memory so a changed key is still detected during this process.
-			v.pinned[addr] = line
+			v.pinned[addr+"|"+key.Type()] = line
 			return nil
 		}
-		v.pinned[addr] = line
+		v.pinned[addr+"|"+key.Type()] = line
 		cb, err := loadKnownHosts(v.path)
 		if err != nil {
 			return err
