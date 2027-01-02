@@ -169,6 +169,7 @@
       <a href="#quickstart">Quick Start</a>
       <a href="#deployment">Deployment</a>
       <a href="https://github.com/charlesqing/linux-mcp-toolkit/blob/main/README.md">Docs</a>
+      <a href="https://github.com/charlesqing/linux-mcp-toolkit/blob/main/README.zh-CN.md">中文</a>
       <a href="https://github.com/charlesqing/linux-mcp-toolkit/releases">Releases</a>
     </nav>
   </div>
@@ -211,7 +212,7 @@
       </div>
       <div class="card"><span class="icon">🔑</span>
         <h3>Heterogeneous credentials</h3>
-        <p>Every SSH tool accepts <code>ip_address/port/username/password</code> overrides falling back to env defaults — one instance manages hosts with different accounts and ports.</p>
+        <p>Tools that open an SSH connection accept <code>ip_address/username/password</code> overrides (plus <code>port</code> on most of them) falling back to env defaults — one instance manages hosts with different accounts and ports. Password and private-key auth both work.</p>
       </div>
       <div class="card"><span class="icon">🖥️</span>
         <h3>Real interactive sessions</h3>
@@ -219,7 +220,15 @@
       </div>
       <div class="card"><span class="icon">📁</span>
         <h3>SFTP file operations</h3>
-        <p>read / write / create / list / exists. Writes go through SFTP — binary-safe and immune to the shell-quoting injection issues of <code>echo '...' &gt; path</code>.</p>
+        <p>read / write / create / list / exists over SFTP — binary-safe, no shell-quoting injection. Writes land on a temp file and are renamed over the target (atomic), with <code>mode</code> and <code>backup</code> support. Stream multi-MB artifacts with <code>local_path</code>: the file never enters the LLM context.</p>
+      </div>
+      <div class="card"><span class="icon">⏱️</span>
+        <h3>Long tasks &amp; JSON results</h3>
+        <p><code>execute_command(background=true)</code> detaches the job and returns a <code>task_id</code> (up to 2 h) that <code>task_status</code> polls or stops. <code>execute_command</code>, <code>service_control</code> and <code>execute_batch</code> also return <code>structuredContent</code> — <code>exit_code</code>, <code>stdout</code>, <code>stderr</code>, <code>results[]</code> — so pipelines parse JSON, not text.</p>
+      </div>
+      <div class="card"><span class="icon">🔌</span>
+        <h3>Pooled connections</h3>
+        <p>One-shot commands reuse credential-keyed SSH connections (2 min idle TTL, 64-connection cap) and re-dial once when a link drops — timeouts and non-zero exits are never retried. <code>service_control</code> also gained <code>reload</code>, <code>daemon-reload</code> and <code>logs</code> (<code>journalctl -u</code>).</p>
       </div>
       <div class="card"><span class="icon">🔒</span>
         <h3>Secure HTTP daemon</h3>
@@ -344,10 +353,16 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+<span class="c"># Re-open the service's own directory: ProtectSystem=strict makes</span>
+<span class="c"># /opt/linux-mcp read-only, so known_hosts (host-key pinning) and</span>
+<span class="c"># local_path upload staging need it to be writable</span>
+ReadWritePaths=/opt/linux-mcp
 
 [Install]
 WantedBy=multi-user.target</pre>
     </div>
+    <p class="section-sub" style="margin:10px 0 0;font-size:13px">Without <code>ReadWritePaths</code> the service cannot write <code>known_hosts</code>: newly learned host keys would be pinned in memory only and re-learned (TOFU) after every restart, so a rotated key would be accepted silently. Point <code>LMT_KNOWN_HOSTS</code> at a path inside this directory.</p>
+    <p class="section-sub" style="margin:6px 0 0;font-size:13px"><strong>Note:</strong> <code>local_path</code> in <code>file_operations</code> resolves on the <em>server's</em> filesystem, not on the SSH target — stage uploads under <code>/opt/linux-mcp</code> (the writable directory above), since the host <code>/tmp</code> is invisible to a unit with <code>PrivateTmp=true</code>.</p>
     <div class="code-wrap" style="margin-top:12px">
       <span class="code-label">bash</span>
 <pre>sudo systemctl daemon-reload && sudo systemctl enable --now linux-mcp-toolkit

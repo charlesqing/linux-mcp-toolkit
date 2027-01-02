@@ -14,8 +14,9 @@
 
 - 16 个工具：一次性命令与**后台长任务**执行、systemd 服务控制、持久 PTY 交互会话、原子写入 SFTP 文件操作（含二进制流式上传）、跨平台 ping，**`execute_batch`** 多主机并发批量执行，外加原版 README 宣传了但从未实现的三个监控工具（`quick_system_info`、`network_info`、`monitor_process`）。
 - **一个二进制，两种传输**：默认 stdio 运行；`http` 子命令启动带 Bearer 鉴权的 Streamable HTTP。
-- **异构凭据**：所有 SSH 工具均接受 `ip_address / port / username / password` 覆盖参数并回落到环境变量默认值——一个实例即可管理不同账密的多台主机。**密码与私钥认证都支持**（每次调用可传 `private_key` / `key_path` / `key_passphrase`，或用 `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` 环境变量），且可组合使用。
+- **异构凭据**：会建立 SSH 连接的工具均支持 `ip_address / username / password` 覆盖参数（多数还支持 `port`）并回落到环境变量默认值——一个实例即可管理不同账密的多台主机。**密码与私钥认证都支持**（每次调用可传 `private_key` / `key_path` / `key_passphrase`，或用 `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` 环境变量），且可组合使用。
 - **批量执行**：`execute_batch` 对主机列表并发（默认 8 并发，上限 64）执行同一命令，聚合逐台 ✅/⚠️/❌ 状态表；单台故障不影响其余主机。
+- **连接池与结构化返回**：一次性命令复用按凭据隔离的 SSH 连接（空闲 2 分钟回收、上限 64 条、断链自动重连）；`execute_command`、`service_control`、`execute_batch` 在文本之外返回机器可读的 `structuredContent`（`exit_code`、`stdout`、`stderr`、`results[]`）。
 - 安全 HTTP 守护进程：fail-closed 鉴权（非 loopback 绑定无 token 拒绝启动）、token 常数时间比较、`/healthz` 探针、优雅关闭。
 - 会话按 `ip:port` 键控（同机多端口可共存）；交互会话首次使用时自动创建。
 
@@ -30,10 +31,12 @@ git clone https://github.com/charlesqing/linux-mcp-toolkit.git
 cd linux-mcp-toolkit
 
 go build -trimpath \
-  -ldflags "-X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=1.1.0" \
+  -ldflags "-s -w -X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=v1.3.0" \
   -o dist/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
 ./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.3.0
 ```
+
+版本号在编译期注入。发布流水线把 **tag 名**（`v1.3.0`）原样传进去，所以 `--version` 永远与下载到的 tag 一致——自己构建时保留 `v` 前缀即可得到同样的输出。
 
 ## 部署
 
@@ -87,7 +90,17 @@ LMT_HTTP_TOKEN=$(openssl rand -hex 32) \
 }
 ```
 
-常用 flag 与变量：`--host`（默认 `127.0.0.1`）、`--port`（默认 `9210`）、`--path`（默认 `/mcp`）、`--stateless`、`LMT_HTTP_TOKEN`（非 loopback 绑定必填，否则拒绝启动）。端点：`POST /mcp`、`GET /healthz`。
+常用 flag 与变量：`--host`（默认 `127.0.0.1`）、`--port`（默认 `9210`）、`--path`（默认 `/mcp`）、`--token`、`--stateless`；`--help` 打印同样的说明，`--version` 打印编译期版本号。
+
+| Flag | 环境变量回退 | 默认值 |
+|---|---|---|
+| `--host` | `LMT_HTTP_HOST` | `127.0.0.1` |
+| `--port` | `LMT_HTTP_PORT` | `9210` |
+| `--path` | `LMT_HTTP_PATH` | `/mcp` |
+| `--token` | `LMT_HTTP_TOKEN` | ——（非 loopback 绑定必填） |
+| `--stateless` | ——（仅 flag） | `false` |
+
+端点：`POST /mcp`、`GET /healthz`。
 
 安全策略（参照 [docmost-mcp-server](https://github.com/charlesqing/docmost-mcp-server)）：
 
@@ -107,6 +120,8 @@ LMT_HTTP_TOKEN=$(openssl rand -hex 32) \
 sudo systemctl daemon-reload && sudo systemctl enable --now linux-mcp-toolkit
 curl -s http://127.0.0.1:9210/healthz
 ```
+
+> **沙箱 —— `ProtectSystem=strict` 会把 `/opt/linux-mcp` 变成只读。** 因此随包 unit 额外加了 `ReadWritePaths=/opt/linux-mcp`：没有它，服务写不了 `known_hosts`，新学到的主机密钥只能**钉在内存里**，每次重启都会重新 TOFU 一次——此时主机密钥被更换也会被静默接受。同一目录也是 `local_path` 上传的暂存位置（见下方陷阱提示）。如果把 unit 挪到别的路径，记得让 `ReadWritePaths` 指向存放 `known_hosts` 与暂存文件的目录。
 
 ### 4. 批量管理示例
 
@@ -144,9 +159,14 @@ execute_batch {
 | `get_real_time_output` | 读取会话最新输出 |
 | `list_active_sessions` | 列出活跃会话 |
 | `close_session` | 关闭会话 |
-| `file_operations` | read（`offset` / `max_bytes` / `encoding=base64`）；write / create（`content`、`content_base64` 或服务端 `local_path` 流式上传，原子替换 + `mode` / `backup`）；list / exists |
+| `file_operations` | read（`offset` / `max_bytes` ≤ 1 MiB / `encoding=base64`）；write / create（`content`、`content_base64` 或服务端 `local_path` 流式上传，原子替换 + `mode` / `backup`）；list / exists |
 
-除 `ping_host` 外，所有 SSH 类工具均支持 `ip_address / port / username / password` 覆盖参数（**异构凭据**），缺省回落到环境变量。
+凭据覆盖参数回落到环境变量默认值，但**并非 16 个工具完全一致**：
+
+- `execute_command`、`service_control`、`file_operations` 与三个监控工具（`quick_system_info`、`network_info`、`monitor_process`）支持 `ip_address / username / password`，外加 `private_key / key_path / key_passphrase`；其中**除三个监控工具外**都支持 `port`。
+- `execute_batch` 在 `hosts` 的每一项里携带同样的字段（`ip_address`、`port`、`username`、`password`、`private_key`、`key_path`、`key_passphrase`）。
+- `ping_host` 是**本机** ping（不走 SSH），只接受 `host` / `count`。
+- 交互会话类工具（`send_interactive_input`、`get_real_time_output`、`list_active_sessions`、`close_session`）作用于已打开的会话，因此不接受凭据。
 
 一次性命令、`service_control`、`file_operations` 与 `execute_batch` 共享按凭据隔离的 **SSH 连接池**（空闲 2 分钟回收、上限 64 条、断链自动重连）；交互式 PTY 会话与后台长任务使用独立连接。`execute_command`、`service_control` 与 `execute_batch` 在原有文本之外同步返回 **`structuredContent`**（`exit_code`、`stdout`、`stderr`，批量另附 `results[]`）。
 
@@ -170,6 +190,8 @@ execute_batch {
 | `LMT_STRICT_HOST_KEY` | 否 | `1`/`true` 关闭 TOFU，要求所有主机预先登记密钥 |
 
 至少需要一种凭据：密码、私钥，或两者都配。
+
+HTTP 模式的环境变量（`LMT_HTTP_HOST`、`LMT_HTTP_PORT`、`LMT_HTTP_PATH`、`LMT_HTTP_TOKEN`）已在上方 Streamable HTTP 一节的表格中与对应 flag 一并列出。
 
 ## 相对 Python 原版的改动
 

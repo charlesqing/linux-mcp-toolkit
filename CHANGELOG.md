@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+
+- READMEs (English + 简体中文) 与实现逐项对齐：构建示例的版本号注入方式（发布流水线传的是
+  **含 `v` 前缀的 tag 名**）、`http` 子命令的 flag / 环境变量对照表（补 `--token`、
+  `LMT_HTTP_HOST` / `LMT_HTTP_PORT` / `LMT_HTTP_PATH`）、按工具区分的凭据覆盖说明
+  （三个监控工具没有 `port`；`ping_host` 是本机 ping；交互会话类工具作用于已有会话、不接受凭据）。
+- 部署章节补充 systemd 沙箱说明：`ProtectSystem=strict` 会把 `/opt/linux-mcp` 变成只读，
+  缺少 `ReadWritePaths=` 时服务写不了 `known_hosts`，主机密钥只能钉在内存、每次重启重新 TOFU。
+
+### Deployment
+
+- `deploy/linux-mcp-toolkit.service` 增加 `ReadWritePaths=/opt/linux-mcp`，让 `known_hosts`
+  与 `local_path` 暂存目录可写。
+- `.env.example` 移除代码并不读取的 `LMT_HTTP_STATELESS`（stateless 目前只有 `--stateless` flag），
+  并修正 `LMT_STRICT_HOST_KEY` 的示例值。
+
+### Pages
+
+- `docs/index.html` 补齐 v1.3.0 能力（二进制上传、原子写、后台长任务、SSH 连接池、
+  结构化返回、`service_control logs`）、systemd 示例补 `ReadWritePaths`、导航增加中文 README 入口。
+
 ## [1.3.0] — 2027-01-02
 
 Deployment-oriented improvements (16 tools):

@@ -25,6 +25,12 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+# ProtectSystem=strict makes the whole filesystem read-only, /opt/linux-mcp
+# included. Re-open exactly the service's own directory: it is where
+# known_hosts lives (host keys must survive a restart, otherwise they are only
+# pinned in memory and re-learned via TOFU) and where files are staged for
+# local_path uploads.
+ReadWritePaths=/opt/linux-mcp
 
 [Install]
 WantedBy=multi-user.target

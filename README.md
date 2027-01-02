@@ -14,8 +14,9 @@ A Linux host management [Model Context Protocol](https://modelcontextprotocol.io
 
 - 16 tools: one-shot and **detached background** command execution, systemd control, persistent PTY interactive sessions, atomic SFTP file operations (including streaming binary upload), cross-platform ping, **`execute_batch`** for concurrent multi-host execution, plus the three monitoring tools the original README advertised but never shipped (`quick_system_info`, `network_info`, `monitor_process`).
 - **One binary, two transports**: `linux-mcp-toolkit` runs over stdio by default; the `http` subcommand starts Streamable HTTP with Bearer auth.
-- **Heterogeneous credentials**: every SSH tool accepts `ip_address / port / username / password` overrides falling back to env defaults — one instance manages many hosts with different accounts. **Password and private-key auth both work** (`private_key` / `key_path` / `key_passphrase` per call, or `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` env), and can be combined.
+- **Heterogeneous credentials**: the tools that open an SSH connection accept `ip_address / username / password` overrides (plus `port` on most of them) falling back to env defaults — one instance manages many hosts with different accounts. **Password and private-key auth both work** (`private_key` / `key_path` / `key_passphrase` per call, or `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` env), and can be combined.
 - **Batch execution**: `execute_batch` runs the same command on a host list concurrently (default 8 workers, max 64) and aggregates a per-host ✅/⚠️/❌ table; a single host failure never affects the rest.
+- **Pooled connections & structured results**: one-shot commands reuse credential-keyed SSH connections (2 min idle TTL, 64-connection cap, automatic reconnect on a dropped link), and `execute_command` / `service_control` / `execute_batch` return machine-readable `structuredContent` (`exit_code`, `stdout`, `stderr`, `results[]`) next to the text output.
 - Secure HTTP daemon: fail-closed auth (non-loopback binds refuse to start without a token), constant-time token comparison, `/healthz` probe, graceful shutdown.
 - Sessions are keyed by `ip:port`, so multiple ports on the same host coexist; interactive sessions auto-create on first use.
 
@@ -30,10 +31,12 @@ git clone https://github.com/charlesqing/linux-mcp-toolkit.git
 cd linux-mcp-toolkit
 
 go build -trimpath \
-  -ldflags "-X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=1.1.0" \
+  -ldflags "-s -w -X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=v1.3.0" \
   -o dist/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
 ./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.3.0
 ```
+
+The version string is injected at build time. The release pipeline passes the **tag name** (`v1.3.0`) verbatim, so `--version` always matches the tag you downloaded — keep the `v` prefix in your own builds if you want the same output.
 
 ## Deployment
 
@@ -87,7 +90,17 @@ Then configure the URL and auth header in any client that supports Streamable HT
 }
 ```
 
-Common flags and variables: `--host` (default `127.0.0.1`), `--port` (default `9210`), `--path` (default `/mcp`), `--stateless`, `LMT_HTTP_TOKEN` (required for non-loopback binds — refuses to start otherwise). Endpoints: `POST /mcp`, `GET /healthz`.
+Common flags and variables: `--host` (default `127.0.0.1`), `--port` (default `9210`), `--path` (default `/mcp`), `--token`, `--stateless`; `--help` prints the same summary and `--version` prints the build version.
+
+| Flag | Env fallback | Default |
+|---|---|---|
+| `--host` | `LMT_HTTP_HOST` | `127.0.0.1` |
+| `--port` | `LMT_HTTP_PORT` | `9210` |
+| `--path` | `LMT_HTTP_PATH` | `/mcp` |
+| `--token` | `LMT_HTTP_TOKEN` | — (mandatory for non-loopback binds) |
+| `--stateless` | — (flag only) | `false` |
+
+Endpoints: `POST /mcp`, `GET /healthz`.
 
 Security posture (modeled after [docmost-mcp-server](https://github.com/charlesqing/docmost-mcp-server)):
 
@@ -107,6 +120,8 @@ The shipped `deploy/linux-mcp-toolkit.service` unit runs the HTTP daemon under a
 sudo systemctl daemon-reload && sudo systemctl enable --now linux-mcp-toolkit
 curl -s http://127.0.0.1:9210/healthz
 ```
+
+> **Sandbox — `ProtectSystem=strict` makes `/opt/linux-mcp` read-only.** The shipped unit therefore adds `ReadWritePaths=/opt/linux-mcp`: without it the service cannot write its `known_hosts` file, so newly learned host keys are pinned **in memory only** and are re-learned (TOFU) after every restart — a rotated host key would then be accepted silently. The same writable directory is where you stage files for `local_path` uploads (see the trap note below). If you relocate the unit, keep `ReadWritePaths` pointing at the directory that holds `known_hosts` and your upload staging area.
 
 ### 4. Batch execution example
 
@@ -144,9 +159,14 @@ Returns a per-host status table (✅ exit=0 / ⚠️ exit≠0 / ❌ failure reas
 | `get_real_time_output` | Read the session's latest output |
 | `list_active_sessions` | List active sessions |
 | `close_session` | Close a session |
-| `file_operations` | read (`offset` / `max_bytes` / `encoding=base64`), write / create (`content`, `content_base64`, or streamed `local_path`; atomic replace with `mode` / `backup`), list, exists |
+| `file_operations` | read (`offset` / `max_bytes` ≤ 1 MiB / `encoding=base64`), write / create (`content`, `content_base64`, or streamed `local_path`; atomic replace with `mode` / `backup`), list, exists |
 
-Except `ping_host`, every SSH tool accepts `ip_address / port / username / password` overrides (**heterogeneous credentials**) falling back to env defaults.
+Credential overrides fall back to the environment defaults — they are **not** uniform across all 16 tools:
+
+- `execute_command`, `service_control`, `file_operations` and the three monitoring tools (`quick_system_info`, `network_info`, `monitor_process`) accept `ip_address / username / password` plus `private_key / key_path / key_passphrase`; all of them **except the three monitoring tools** also accept `port`.
+- `execute_batch` carries the same fields (`ip_address`, `port`, `username`, `password`, `private_key`, `key_path`, `key_passphrase`) per entry in `hosts`.
+- `ping_host` runs a **local** ping (no SSH) and takes `host` / `count` only.
+- The interactive-session tools (`send_interactive_input`, `get_real_time_output`, `list_active_sessions`, `close_session`) act on an already-open session and therefore take no credentials.
 
 One-shot commands, `service_control`, `file_operations` and `execute_batch` share a credential-keyed **SSH connection pool** (2 min idle TTL, 64-connection cap, automatic reconnect on a dropped link); interactive PTY sessions and detached background tasks use dedicated connections. `execute_command`, `service_control` and `execute_batch` return **`structuredContent`** (`exit_code`, `stdout`, `stderr`, plus `results[]` for batches) alongside the existing text output.
 
@@ -170,6 +190,8 @@ Environment variables provide the default connection; tool arguments override th
 | `LMT_STRICT_HOST_KEY` | no | `1`/`true` disables TOFU and requires pre-registered host keys |
 
 At least one credential is required: password, private key, or both.
+
+HTTP-mode variables (`LMT_HTTP_HOST`, `LMT_HTTP_PORT`, `LMT_HTTP_PATH`, `LMT_HTTP_TOKEN`) are listed together with their flags in the Streamable HTTP section above.
 
 ## Differences from the Python original
 

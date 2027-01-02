@@ -7,14 +7,17 @@
 
 1. **确认代码就绪**：测试全部通过：
    ```bash
-   go test ./...
+   go vet ./... && go test -count=1 ./...
    ```
 2. **更新 CHANGELOG.md**：在顶部按现有格式加一段 `## [X.Y.Z] — 日期`。
 3. **更新 RELEASE_BODY.md**：把本次版本的「新增功能 / 修复了什么 / 升级提示 / 验证结论」
    写进这个文件（英文在前、中文在后，末尾保留 `**Full Changelog**` 链接）。
    发布工作流会用 `body_path: RELEASE_BODY.md` 把它的内容原样作为 Release 正文，
    所以**不改这个文件，Release 页面就看不到更新说明**。
-4. **提交并推送主线**：
+4. **同步文档**：本次版本的新增/变更能力要同步到 `README.md`、`README.zh-CN.md`、
+   `docs/index.html`（Pages 落地页）、`.env.example` 与 `deploy/linux-mcp-toolkit.service`，
+   否则页面描述会与实际行为对不上。改 `docs/**` 会触发 Pages 重新部署。
+5. **提交并推送主线**：
    ```bash
    git add -A && git commit -m "release: prepare vX.Y.Z" && git push origin main
    ```
@@ -42,7 +45,7 @@ git push origin vX.Y.Z
 | 2. Cross-compile | `CGO_ENABLED=0` + `-trimpath -ldflags "-s -w -X ...PackageVersion=<tag>"`，产出 5 个包 |
 | 3. Create Release | `softprops/action-gh-release@v2`，正文取自 `RELEASE_BODY.md`，上传产物 |
 
-产出的 5 个产物（版本号取 tag，去掉 `v` 前缀），每个压缩包内含
+产出的 5 个产物（版本号取 tag 名，**含 `v` 前缀**，如 `v1.3.0`），每个压缩包内含
 顶层目录 `linux-mcp-toolkit-vX.Y.Z-<os>-<arch>/`（二进制 + `.env.example` + systemd 示例 unit）：
 
 | 文件 | 平台 | 格式 |
@@ -78,7 +81,7 @@ curl -sS -X PATCH \
 > scope**——改 `.github/workflows/*.yml` 必须走 **SSH remote** 推送（HTTPS + PAT 会被拒），
 > 直连 api.github.com 要加 `--connect-to api.github.com:443:20.205.243.168:443`。
 
-## 五、重发同一个版本（本次 v1.1.0 的做法）
+## 五、重发同一个版本（v1.1.0 就是这么做的）
 
 tag 已存在但 Release 未发布时，删除旧 tag 重推即可触发：
 
