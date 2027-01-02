@@ -183,13 +183,13 @@
     <div class="badges">
       <span class="badge greensoft">Go 1.25</span>
       <span class="badge green">MIT License</span>
-      <span class="badge">15 tools</span>
+      <span class="badge">16 tools</span>
       <span class="badge">stdio + Streamable HTTP</span>
       <span class="badge">Linux · macOS · Windows</span>
     </div>
     <div class="cta">
       <a class="btn btn-primary" href="https://github.com/charlesqing/linux-mcp-toolkit">View on GitHub</a>
-      <a class="btn btn-ghost" href="https://github.com/charlesqing/linux-mcp-toolkit/releases">Download v1.2.1</a>
+      <a class="btn btn-ghost" href="https://github.com/charlesqing/linux-mcp-toolkit/releases">Download v1.3.0</a>
     </div>
   </div>
 </div>
@@ -245,14 +245,14 @@
     <h3 style="margin:28px 0 12px;font-size:17px">Option 1 · Prebuilt binary <span style="color:var(--accent);font-size:12px;font-weight:600;background:var(--accent-soft);border:1px solid rgba(63,185,80,.4);border-radius:999px;padding:2px 10px;vertical-align:2px">RECOMMENDED</span></h3>
     <div class="code-wrap">
       <span class="code-label">bash — Linux / macOS (amd64, arm64)</span>
-<pre><span class="c"># Download and unpack (pick your OS/arch, v1.2.1 in this example)</span>
-wget https://github.com/charlesqing/linux-mcp-toolkit/releases/download/v1.2.1/linux-mcp-toolkit-v1.2.1-linux-amd64.tar.gz
-tar -xzf linux-mcp-toolkit-v1.2.1-linux-amd64.tar.gz
-cd linux-mcp-toolkit-v1.2.1-linux-amd64
+<pre><span class="c"># Download and unpack (pick your OS/arch, v1.3.0 in this example)</span>
+wget https://github.com/charlesqing/linux-mcp-toolkit/releases/download/v1.3.0/linux-mcp-toolkit-v1.3.0-linux-amd64.tar.gz
+tar -xzf linux-mcp-toolkit-v1.3.0-linux-amd64.tar.gz
+cd linux-mcp-toolkit-v1.3.0-linux-amd64
 chmod +x linux-mcp-toolkit && ./linux-mcp-toolkit --version
 
-<span class="c"># macOS: linux-mcp-toolkit-v1.2.1-darwin-arm64.tar.gz (Apple Silicon)</span>
-<span class="c"># Windows: linux-mcp-toolkit-v1.2.1-windows-amd64.zip from the</span>
+<span class="c"># macOS: linux-mcp-toolkit-v1.3.0-darwin-arm64.tar.gz (Apple Silicon)</span>
+<span class="c"># Windows: linux-mcp-toolkit-v1.3.0-windows-amd64.zip from the</span>
 <span class="c"># releases page: https://github.com/charlesqing/linux-mcp-toolkit/releases</span>
 
 <span class="c"># Configure the default SSH target — the archive ships .env.example and</span>
@@ -271,7 +271,7 @@ cp .env.example .env
 git clone https://github.com/charlesqing/linux-mcp-toolkit.git
 cd linux-mcp-toolkit
 go build -trimpath \
-  -ldflags <span class="s">"-s -w -X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=v1.2.1"</span> \
+  -ldflags <span class="s">"-s -w -X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=v1.3.0"</span> \
   -o build/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
 
 <span class="c"># Configure, then run</span>
@@ -378,13 +378,14 @@ curl -s http://127.0.0.1:9210/healthz   <span class="c"># {"status":"ok"}</span>
 <section>
   <div class="container">
     <h2>Tools</h2>
-    <p class="section-sub">15 tools exposed to any MCP client (WorkBuddy, Claude, Cursor, Cline, …):</p>
+    <p class="section-sub">16 tools exposed to any MCP client (WorkBuddy, Claude, Cursor, Cline, …):</p>
     <div class="tools">
       <span class="tool-chip"><b>execute_batch</b></span>
       <span class="tool-chip">quick_system_info</span>
       <span class="tool-chip">network_info</span>
       <span class="tool-chip">monitor_process</span>
       <span class="tool-chip">execute_command</span>
+      <span class="tool-chip"><b>task_status</b></span>
       <span class="tool-chip">create_interactive_session</span>
       <span class="tool-chip">execute_interactive_command</span>
       <span class="tool-chip">send_interactive_input</span>

@@ -12,7 +12,7 @@ A Linux host management [Model Context Protocol](https://modelcontextprotocol.io
 
 ## Features
 
-- 15 tools: one-shot command execution, systemd control, persistent PTY interactive sessions, SFTP file operations, cross-platform ping, **`execute_batch`** for concurrent multi-host execution, plus the three monitoring tools the original README advertised but never shipped (`quick_system_info`, `network_info`, `monitor_process`).
+- 16 tools: one-shot and **detached background** command execution, systemd control, persistent PTY interactive sessions, atomic SFTP file operations (including streaming binary upload), cross-platform ping, **`execute_batch`** for concurrent multi-host execution, plus the three monitoring tools the original README advertised but never shipped (`quick_system_info`, `network_info`, `monitor_process`).
 - **One binary, two transports**: `linux-mcp-toolkit` runs over stdio by default; the `http` subcommand starts Streamable HTTP with Bearer auth.
 - **Heterogeneous credentials**: every SSH tool accepts `ip_address / port / username / password` overrides falling back to env defaults — one instance manages many hosts with different accounts. **Password and private-key auth both work** (`private_key` / `key_path` / `key_passphrase` per call, or `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` env), and can be combined.
 - **Batch execution**: `execute_batch` runs the same command on a host list concurrently (default 8 workers, max 64) and aggregates a per-host ✅/⚠️/❌ table; a single host failure never affects the rest.
@@ -32,7 +32,7 @@ cd linux-mcp-toolkit
 go build -trimpath \
   -ldflags "-X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=1.1.0" \
   -o dist/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
-./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.1.0
+./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.3.0
 ```
 
 ## Deployment
@@ -131,21 +131,24 @@ Returns a per-host status table (✅ exit=0 / ⚠️ exit≠0 / ❌ failure reas
 |---|---|
 | `connect_default_host` | Verify the default host with whoami / hostname / uptime |
 | `ping_host` | Cross-platform ping (Windows GBK output decoded to UTF-8) |
-| `execute_command` | One-shot command over a fresh SSH connection; returns exit code / stdout / stderr |
+| `execute_command` | One-shot command over a pooled SSH connection, or `background=true` to detach and return a `task_id` (up to 2h) |
+| `task_status` | Poll / incrementally read / stop a detached background task (`task_id="*"` lists tasks) |
 | `execute_batch` | **Concurrent multi-host execution** of one command with per-host result aggregation |
 | `quick_system_info` | Fast overview: kernel, uptime, root disk usage, memory |
 | `network_info` | Interfaces with addresses, routes, DNS resolvers |
 | `monitor_process` | Find processes by name substring with pid/owner/CPU/memory/uptime |
-| `service_control` | systemctl start / stop / restart / status / enable / disable |
+| `service_control` | systemctl start / stop / restart / status / enable / disable / reload / daemon-reload, plus `logs` (`journalctl -u`, `lines` 1–1000) |
 | `create_interactive_session` | Open a persistent interactive SSH session (PTY) |
 | `execute_interactive_command` | Run a command in the session; `cd`/`export` state survives across calls; auto-creates the session |
 | `send_interactive_input` | Send input to an interactive command (password prompts, confirmations) |
 | `get_real_time_output` | Read the session's latest output |
 | `list_active_sessions` | List active sessions |
 | `close_session` | Close a session |
-| `file_operations` | read / write / create (SFTP, binary-safe) / list / exists |
+| `file_operations` | read (`offset` / `max_bytes` / `encoding=base64`), write / create (`content`, `content_base64`, or streamed `local_path`; atomic replace with `mode` / `backup`), list, exists |
 
 Except `ping_host`, every SSH tool accepts `ip_address / port / username / password` overrides (**heterogeneous credentials**) falling back to env defaults.
+
+One-shot commands, `service_control`, `file_operations` and `execute_batch` share a credential-keyed **SSH connection pool** (2 min idle TTL, 64-connection cap, automatic reconnect on a dropped link); interactive PTY sessions and detached background tasks use dedicated connections. `execute_command`, `service_control` and `execute_batch` return **`structuredContent`** (`exit_code`, `stdout`, `stderr`, plus `results[]` for batches) alongside the existing text output.
 
 ## Configuration
 
@@ -177,9 +180,9 @@ At least one credential is required: password, private key, or both.
 
 ## Known trade-offs
 
-- Host key checking keeps the original's `AutoAddPolicy` semantics (accept any key) — suited to trusted internal networks.
+- Host keys are verified against `known_hosts` (`LMT_KNOWN_HOSTS`, default `~/.ssh/known_hosts`); unknown hosts follow TOFU and a changed key is always rejected. Set `LMT_STRICT_HOST_KEY=1` to refuse unknown hosts outright.
 - Passwords travel in env/arguments as plaintext (common MCP config practice), same as the original.
-- One-shot commands dial a fresh SSH connection per call; imperceptible under ~50 hosts, consider a connection pool beyond that.
+- One-shot commands reuse pooled SSH connections (2 min idle TTL, 64-connection cap); a dead link is re-dialled once automatically, timeouts and non-zero exits are never retried.
 
 ## Documentation
 

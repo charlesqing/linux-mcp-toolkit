@@ -56,12 +56,15 @@ func main() {
 
 	cfg := config.Load()
 	sessions := sshx.NewManager()
+	tasks := tools.NewTaskManager()
+	pool := sshx.NewPool()
+	defer pool.Close()
 
 	s := server.NewMCPServer("linux-mcp-toolkit", version.PackageVersion,
 		server.WithRecovery(),
 		server.WithLogging(),
 	)
-	tools.RegisterAll(s, cfg, sessions)
+	tools.RegisterAll(s, cfg, sessions, tasks, pool)
 
 	if len(args) > 0 && args[0] == "http" {
 		if err := runHTTP(s, args[1:]); err != nil {

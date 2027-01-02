@@ -4,4 +4,4 @@ package version
 
 // PackageVersion mirrors the retired PyPI package version the Go port was
 // based on; 1.0.16+ marks the Go lineage.
-var PackageVersion = "1.1.0"
+var PackageVersion = "1.3.0"

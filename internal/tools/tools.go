@@ -8,8 +8,10 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"github.com/charlesqing/linux-mcp-toolkit/internal/config"
@@ -28,9 +31,9 @@ import (
 )
 
 const (
-	maxReadBytes   = 64 << 10 // SFTP read cap; tool output is trimmed further
-	maxBatchHosts  = 256      // upper bound for one execute_batch call
-	maxCommandSecs = 300      // upper bound for explicit timeout arguments
+	maxReadBytes   = 1 << 20 // SFTP read cap for file_operations read
+	maxBatchHosts  = 256     // upper bound for one execute_batch call
+	maxCommandSecs = 300     // upper bound for explicit foreground timeout arguments
 	maxPingCount   = 20
 )
 
@@ -52,7 +55,10 @@ func authOf(c config.Config) sshx.Auth {
 }
 
 // RegisterAll wires every tool onto the server.
-func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager) {
+func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager, tasks *TaskManager, pool *sshx.Pool) {
+	if pool == nil {
+		pool = sshx.NewPool()
+	}
 	// --- connectivity -------------------------------------------------------
 
 	s.AddTool(
@@ -150,10 +156,11 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 
 	s.AddTool(
 		mcp.NewTool("execute_command",
-			mcp.WithDescription("Execute a single Linux command over a fresh SSH connection (non-interactive). Returns exit code, stdout and stderr."),
+			mcp.WithDescription("Execute a single Linux command over a pooled SSH connection (non-interactive). Returns exit code, stdout and stderr (both in text and in structuredContent). Set background=true for long-running jobs (builds, downloads, migrations): returns a task_id immediately; poll with task_status."),
 			mcp.WithString("command", mcp.Required(), mcp.Description("Command line to execute")),
 			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
-			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 30)"), mcp.DefaultNumber(30)),
+			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 30 foreground / 1800 background, max 7200 background)"), mcp.DefaultNumber(30)),
+			mcp.WithBoolean("background", mcp.Description("Detach the command and return a task_id instead of waiting (default false)")),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
 			mcp.WithString("private_key", mcp.Description("SSH private key (PEM content); defaults to PRIVATE_KEY env")),
@@ -162,45 +169,77 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			mcp.WithNumber("port", mcp.Description("SSH port; defaults to PORT env (22)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			rcfg := resolve(cfg, argsOf(req))
+			a := argsOf(req)
+			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
 				return text("❌ " + err.Error()), nil
 			}
-			command := argStr(argsOf(req), "command")
+			command := argStr(a, "command")
 			if command == "" {
 				return text("❌ command is required"), nil
 			}
-			a := argsOf(req)
-			timeout := timeoutOf(a, "timeout", 30)
-			cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
-			defer cancel()
-
-			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
-			if err != nil {
-				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
+			if argBool(a, "background") {
+				limit := taskTimeoutOf(a, 1800)
+				t := tasks.Start(rcfg, command, limit)
+				return text(fmt.Sprintf("Task started: %s\nHost: %s:%d\nCommand: %s\nPoll with task_status(task_id=%q, offset=0).",
+					t.ID, rcfg.Host, rcfg.Port, command, t.ID)), nil
 			}
-			defer client.Close()
-			res, err := sshx.Run(cctx, client, command)
-			if err != nil {
-				return text(fmt.Sprintf("Command execution failed: %v\n%s%s", err, res.Stdout, res.Stderr)), nil
+			timeout := timeoutOf(a, "timeout", 30)
+			return pooledExec(ctx, pool, rcfg, command, timeout), nil
+		})
+
+	s.AddTool(
+		mcp.NewTool("task_status",
+			mcp.WithDescription("Poll or stop a background task created by execute_command(background=true). Pass task_id=\"*\" to list all retained task IDs."),
+			mcp.WithString("task_id", mcp.Required(), mcp.Description("Task ID returned by execute_command, or \"*\" to list tasks")),
+			mcp.WithNumber("offset", mcp.Description("Byte offset to resume output from (default 0)"), mcp.DefaultNumber(0)),
+			mcp.WithNumber("max_bytes", mcp.Description("Max output bytes to return (default 3000, max 65536)"), mcp.DefaultNumber(3000)),
+			mcp.WithBoolean("stop", mcp.Description("Cancel a running task (default false)")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			a := argsOf(req)
+			id := argStr(a, "task_id")
+			if id == "*" || id == "" {
+				ids := tasks.IDs()
+				if len(ids) == 0 {
+					return text("No background tasks"), nil
+				}
+				return text("Background tasks:\n- " + strings.Join(ids, "\n- ")), nil
+			}
+			if argBool(a, "stop") {
+				if !tasks.Stop(id) {
+					return text("Unknown task: " + id), nil
+				}
+			}
+			snap, ok := tasks.Snapshot(id, int64(argInt(a, "offset", 0)), int64(argInt(a, "max_bytes", 3000)))
+			if !ok {
+				return text("Unknown task: " + id), nil
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "Exit code: %d\n", res.ExitCode)
-			if res.Stdout != "" {
-				fmt.Fprintf(&b, "Output:\n%s\n", res.Stdout)
+			fmt.Fprintf(&b, "Task: %s\nStatus: %s\nExit code: %d\nHost: %s\nCommand: %s\n",
+				snap.ID, snap.Status, snap.ExitCode, snap.Host, snap.Command)
+			if snap.Err != "" {
+				fmt.Fprintf(&b, "Error: %s\n", snap.Err)
 			}
-			if res.Stderr != "" {
-				fmt.Fprintf(&b, "Error:\n%s\n", res.Stderr)
+			if snap.Truncated {
+				fmt.Fprintf(&b, "Output (buffer capped at %d bytes):\n", maxTaskOutput)
+			} else {
+				fmt.Fprintf(&b, "Output (bytes %d-%d of %d):\n", offsetOf(a), snap.NextOff, snap.Total)
+			}
+			b.WriteString(snap.Output)
+			if snap.NextOff < snap.Total {
+				fmt.Fprintf(&b, "\n… (more output; poll with offset=%d)", snap.NextOff)
 			}
 			return text(b.String()), nil
 		})
 
 	s.AddTool(
 		mcp.NewTool("service_control",
-			mcp.WithDescription("Control a systemd service (systemctl start/stop/restart/status/enable/disable) and return its output."),
+			mcp.WithDescription("Control a systemd service (systemctl start/stop/restart/status/enable/disable/reload, daemon-reload, or logs via journalctl -u) and return its output as text plus structuredContent."),
 			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
-			mcp.WithString("service", mcp.Required(), mcp.Description("Service unit name, e.g. nginx")),
-			mcp.WithString("action", mcp.Required(), mcp.Description("One of: start, stop, restart, status, enable, disable")),
+			mcp.WithString("service", mcp.Description("Service unit name, e.g. nginx (required for every action except daemon-reload)")),
+			mcp.WithString("action", mcp.Required(), mcp.Description("One of: start, stop, restart, status, enable, disable, reload, daemon-reload, logs")),
+			mcp.WithNumber("lines", mcp.Description("Number of journal lines for action=logs (default 100, max 1000)"), mcp.DefaultNumber(100)),
 			mcp.WithNumber("timeout", mcp.Description("Seconds before the command is killed (default 30)"), mcp.DefaultNumber(30)),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
@@ -211,44 +250,15 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			a := argsOf(req)
-			action := argStr(a, "action")
-			switch action {
-			case "start", "stop", "restart", "status", "enable", "disable":
-			default:
-				return text(fmt.Sprintf("Invalid action. Supported: [start stop restart status enable disable]")), nil
-			}
-			service := argStr(a, "service")
-			if service == "" {
-				return text("❌ service is required"), nil
-			}
-			if !serviceNameRe.MatchString(service) {
-				return text(fmt.Sprintf("❌ invalid systemd unit name: %q", service)), nil
+			command, err := buildServiceCommand(argStr(a, "action"), argStr(a, "service"), argInt(a, "lines", 100))
+			if err != nil {
+				return text("❌ " + err.Error()), nil
 			}
 			rcfg := resolve(cfg, a)
 			if err := rcfg.Validate(); err != nil {
 				return text("❌ " + err.Error()), nil
 			}
-			command := fmt.Sprintf("systemctl %s %s", action, shellQuote(service))
-			cctx, cancel := context.WithTimeout(ctx, timeoutOf(a, "timeout", 30)+5*time.Second)
-			defer cancel()
-			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
-			if err != nil {
-				return text(fmt.Sprintf("Command execution failed: %v", err)), nil
-			}
-			defer client.Close()
-			res, err := sshx.Run(cctx, client, command)
-			if err != nil {
-				return text(fmt.Sprintf("Command execution failed: %v\n%s%s", err, res.Stdout, res.Stderr)), nil
-			}
-			var b strings.Builder
-			fmt.Fprintf(&b, "Exit code: %d\n", res.ExitCode)
-			if res.Stdout != "" {
-				fmt.Fprintf(&b, "Output:\n%s\n", res.Stdout)
-			}
-			if res.Stderr != "" {
-				fmt.Fprintf(&b, "Error:\n%s\n", res.Stderr)
-			}
-			return text(b.String()), nil
+			return pooledExec(ctx, pool, rcfg, command, timeoutOf(a, "timeout", 30)), nil
 		})
 
 	s.AddTool(
@@ -306,7 +316,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				go func() {
 					defer wg.Done()
 					for i := range jobs {
-						results[i] = runBatchOne(ctx, cfg, hosts[i], command, timeout)
+						results[i] = runBatchOne(ctx, pool, cfg, hosts[i], command, timeout)
 					}
 				}()
 			}
@@ -317,12 +327,20 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			wg.Wait()
 
 			var ok, failed int
+			items := make([]map[string]any, 0, len(results))
 			for _, r := range results {
 				if r.Fail == "" {
 					ok++
 				} else {
 					failed++
 				}
+				items = append(items, map[string]any{
+					"host":      r.Host,
+					"exit_code": r.Exit,
+					"stdout":    r.Stdout,
+					"stderr":    r.Stderr,
+					"error":     r.Fail,
+				})
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "Batch complete: %d hosts, %d ok, %d failed\n\n", len(results), ok, failed)
@@ -337,7 +355,9 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				}
 				fmt.Fprintf(&b, "%s %s — exit=%d\n%s\n", mark, r.Host, r.Exit, trimOutput(r.Out, 800))
 			}
-			return text(b.String()), nil
+			return mcp.NewToolResultStructured(map[string]any{
+				"total": len(results), "ok": ok, "failed": failed, "results": items,
+			}, b.String()), nil
 		})
 
 	// --- monitoring (advertised by the original README, shipped for real) ----
@@ -360,7 +380,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				return text("❌ " + err.Error()), nil
 			}
 			timeout := timeoutOf(a, "timeout", 15)
-			return execOne(ctx, rcfg,
+			return pooledExec(ctx, pool, rcfg,
 				"uname -a && uptime && df -h / && free -h", timeout), nil
 		})
 
@@ -382,7 +402,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 				return text("❌ " + err.Error()), nil
 			}
 			timeout := timeoutOf(a, "timeout", 15)
-			return execOne(ctx, rcfg,
+			return pooledExec(ctx, pool, rcfg,
 				"ip addr show && ip route && echo '--- resolv.conf ---' && cat /etc/resolv.conf", timeout), nil
 		})
 
@@ -410,7 +430,7 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			}
 			timeout := timeoutOf(a, "timeout", 15)
 			command := fmt.Sprintf("ps -eo pid,ppid,user:12,%%cpu,%%mem,stat,etime,cmd | grep -F -- %s | grep -v grep", shellQuote(name))
-			return execOne(ctx, rcfg, command, timeout), nil
+			return pooledExec(ctx, pool, rcfg, command, timeout), nil
 		})
 
 	// --- interactive sessions -----------------------------------------------
@@ -566,11 +586,18 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 
 	s.AddTool(
 		mcp.NewTool("file_operations",
-			mcp.WithDescription("Remote file operations: read, write, create, list, exists. read/write/create use SFTP (binary-safe); list runs `ls -la`."),
+			mcp.WithDescription(`Remote file operations: read, write, create, list, exists. Transfers use SFTP with atomic replace (temp file + rename), so interrupted writes never leave a truncated target. For text use content; for binary use content_base64 or local_path (streamed from the MCP server's own filesystem, never entering the LLM context). write/create accept mode (octal, e.g. "0755" or "0640") and backup (true renames the old file to path+".bak"). read accepts offset, max_bytes and encoding ("utf8" or "base64").`),
 			mcp.WithString("operation", mcp.Required(), mcp.Description("One of: read, write, create, list, exists")),
 			mcp.WithString("path", mcp.Required(), mcp.Description("Absolute remote path")),
 			mcp.WithString("ip_address", mcp.Description("Target host; defaults to HOST env")),
-			mcp.WithString("content", mcp.Description("File content for write/create")),
+			mcp.WithString("content", mcp.Description("UTF-8 text content for write/create (mutually exclusive with content_base64 and local_path)")),
+			mcp.WithString("content_base64", mcp.Description("Base64-encoded binary content for write/create (for files too large or non-UTF-8 for content)")),
+			mcp.WithString("local_path", mcp.Description("Path to a file on the machine running this MCP server; streamed directly to the remote path via SFTP")),
+			mcp.WithString("mode", mcp.Description("Octal file permissions, e.g. \"0640\" for secrets, \"0755\" for executables")),
+			mcp.WithBoolean("backup", mcp.Description("Rename an existing destination to path+\".bak\" before atomic replacement (default false)")),
+			mcp.WithNumber("offset", mcp.Description("Byte offset for read (default 0)"), mcp.DefaultNumber(0)),
+			mcp.WithNumber("max_bytes", mcp.Description("Max bytes for read (default 3000, max 1048576)"), mcp.DefaultNumber(3000)),
+			mcp.WithString("encoding", mcp.Description("Read encoding: \"utf8\" (default) or \"base64\" for binary inspection")),
 			mcp.WithNumber("timeout", mcp.Description("Seconds before a list operation is killed (default 30)"), mcp.DefaultNumber(30)),
 			mcp.WithString("username", mcp.Description("SSH username; defaults to USERNAME env")),
 			mcp.WithString("password", mcp.Description("SSH password; defaults to PASSWORD env")),
@@ -590,55 +617,117 @@ func RegisterAll(s *server.MCPServer, cfg config.Config, sessions *sshx.Manager)
 			if path == "" {
 				return text("❌ path is required"), nil
 			}
+
 			content := argStr(a, "content")
-
-			fctx, cancel := context.WithTimeout(ctx, timeoutOf(a, "timeout", 30)+5*time.Second)
-			defer cancel()
-			client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
+			b64 := argStr(a, "content_base64")
+			localPath := argStr(a, "local_path")
+			if op == "write" || op == "create" {
+				sources := 0
+				for _, s := range []string{content, b64, localPath} {
+					if s != "" {
+						sources++
+					}
+				}
+				if sources == 0 {
+					return text("❌ one of content, content_base64 or local_path is required for write/create"), nil
+				}
+				if sources > 1 {
+					return text("❌ content, content_base64 and local_path are mutually exclusive"), nil
+				}
+			}
+			mode, err := parseFileMode(argStr(a, "mode"))
 			if err != nil {
-				return text(fmt.Sprintf("File operation failed: %v", err)), nil
+				return text("❌ " + err.Error()), nil
 			}
-			defer client.Close()
+			opts := sshx.WriteOptions{Mode: mode, Backup: argBool(a, "backup")}
+			offset := int64(argInt(a, "offset", 0))
+			maxBytes := int64(argInt(a, "max_bytes", 3000))
+			if maxBytes < 1 {
+				maxBytes = 3000
+			}
+			if maxBytes > maxReadBytes {
+				maxBytes = maxReadBytes
+			}
+			encoding := argStr(a, "encoding")
+			if encoding == "" {
+				encoding = "utf8"
+			}
+			if encoding != "utf8" && encoding != "base64" {
+				return text("❌ encoding must be \"utf8\" or \"base64\""), nil
+			}
 
-			switch op {
-			case "read":
-				data, err := sshx.ReadFile(client, path, maxReadBytes)
-				if err != nil {
-					return text(fmt.Sprintf("File operation failed: %v", err)), nil
+			res := pooledDo(ctx, pool, rcfg, func(client *ssh.Client) (*mcp.CallToolResult, error) {
+				switch op {
+				case "read":
+					data, err := sshx.ReadFileRange(client, path, offset, maxBytes+1)
+					if err != nil {
+						return nil, err
+					}
+					more := int64(len(data)) > maxBytes
+					if more {
+						data = data[:maxBytes]
+					}
+					if encoding == "base64" {
+						return text(base64.StdEncoding.EncodeToString(data)), nil
+					}
+					out := string(sshx.ValidUTF8Prefix(data))
+					if more {
+						out += fmt.Sprintf("\n… (truncated at %d bytes; poll with offset=%d)", maxBytes, offset+maxBytes)
+					}
+					return text(out), nil
+				case "write", "create":
+					var msg string
+					switch {
+					case localPath != "":
+						n, err := sshx.UploadLocalFile(client, localPath, path, opts)
+						if err != nil {
+							return nil, err
+						}
+						msg = fmt.Sprintf("File uploaded (%d bytes) from %s to: %s", n, localPath, path)
+					case b64 != "":
+						data, err := base64.StdEncoding.DecodeString(b64)
+						if err != nil {
+							return text("❌ invalid content_base64: " + err.Error()), nil
+						}
+						if err := sshx.WriteFileBytes(client, path, data, opts); err != nil {
+							return nil, err
+						}
+						msg = fmt.Sprintf("File written (%d bytes) to: %s", len(data), path)
+					default:
+						if err := sshx.WriteFileBytes(client, path, []byte(content), opts); err != nil {
+							return nil, err
+						}
+						msg = "File written to: " + path
+					}
+					if op == "create" {
+						msg = strings.Replace(msg, "File written", "File created", 1)
+					}
+					return text(msg), nil
+				case "list":
+					fctx, cancel := context.WithTimeout(ctx, timeoutOf(a, "timeout", 30)+5*time.Second)
+					defer cancel()
+					r, err := sshx.Run(fctx, client, "ls -la "+shellQuote(path))
+					if err != nil {
+						if sshx.IsRetryableConnError(err) {
+							return nil, err
+						}
+						return text(fmt.Sprintf("File operation failed: %v\n%s%s", err, r.Stdout, r.Stderr)), nil
+					}
+					return text(r.Stdout), nil
+				case "exists":
+					ok, err := sshx.FileExists(client, path)
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						return text("EXISTS"), nil
+					}
+					return text("NOT_EXISTS"), nil
+				default:
+					return text("Supported operations: read, write, create, list, exists"), nil
 				}
-				if len(data) > 3000 {
-					data = string(sshx.ValidUTF8Prefix([]byte(data[:3000]))) + "..."
-				}
-				return text(data), nil
-			case "write", "create":
-				if content == "" {
-					return text("❌ content is required for write/create"), nil
-				}
-				if err := sshx.WriteFile(client, path, content); err != nil {
-					return text(fmt.Sprintf("File operation failed: %v", err)), nil
-				}
-				if op == "write" {
-					return text("File written to: " + path), nil
-				}
-				return text("File created at: " + path), nil
-			case "list":
-				res, err := sshx.Run(fctx, client, "ls -la "+shellQuote(path))
-				if err != nil {
-					return text(fmt.Sprintf("File operation failed: %v\n%s%s", err, res.Stdout, res.Stderr)), nil
-				}
-				return text(res.Stdout), nil
-			case "exists":
-				ok, err := sshx.FileExists(client, path)
-				if err != nil {
-					return text(fmt.Sprintf("File operation failed: %v", err)), nil
-				}
-				if ok {
-					return text("EXISTS"), nil
-				}
-				return text("NOT_EXISTS"), nil
-			default:
-				return text("Supported operations: read, write, create, list, exists"), nil
-			}
+			})
+			return res, nil
 		})
 }
 
@@ -677,6 +766,126 @@ func (w *byteBuf) String() string { return string(w.b) }
 
 func text(s string) *mcp.CallToolResult {
 	return mcp.NewToolResultText(s)
+}
+
+// renderExecResult formats exit code, stdout and stderr in the standard wording
+// and mirrors them into structuredContent for machine consumers.
+func renderExecResult(res sshx.ExecResult) *mcp.CallToolResult {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Exit code: %d\n", res.ExitCode)
+	if res.Stdout != "" {
+		fmt.Fprintf(&b, "Output:\n%s\n", res.Stdout)
+	}
+	if res.Stderr != "" {
+		fmt.Fprintf(&b, "Error:\n%s\n", res.Stderr)
+	}
+	return mcp.NewToolResultStructured(map[string]any{
+		"exit_code": res.ExitCode, "stdout": res.Stdout, "stderr": res.Stderr,
+	}, b.String())
+}
+
+// execErrorResult reports a transport/timeout failure without losing the
+// partial stdout/stderr already produced.
+func execErrorResult(msg string, exitCode int, stdout, stderr string) *mcp.CallToolResult {
+	return mcp.NewToolResultStructured(map[string]any{
+		"exit_code": exitCode, "stdout": stdout, "stderr": stderr, "error": msg,
+	}, "Command execution failed: "+msg)
+}
+
+// pooledExec runs a command over the connection pool and retries once on a
+// stale transport link.
+func pooledExec(ctx context.Context, pool *sshx.Pool, rcfg config.Config, command string, timeout time.Duration) *mcp.CallToolResult {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		client, _, err := pool.Get(rcfg.Host, rcfg.Port, authOf(rcfg))
+		if err != nil {
+			return execErrorResult(err.Error(), -1, "", "")
+		}
+		cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+		res, runErr := sshx.Run(cctx, client, command)
+		cancel()
+		if runErr != nil {
+			if attempt == 0 && sshx.IsRetryableConnError(runErr) {
+				pool.Invalidate(rcfg.Host, rcfg.Port, authOf(rcfg), client)
+				lastErr = runErr
+				continue
+			}
+			msg := fmt.Sprintf("%v\n%s%s", runErr, res.Stdout, res.Stderr)
+			return execErrorResult(msg, -1, res.Stdout, res.Stderr)
+		}
+		return renderExecResult(res)
+	}
+	return execErrorResult(lastErr.Error(), -1, "", "")
+}
+
+// pooledDo runs an arbitrary (non-command) operation such as SFTP file access
+// over the pool with the same one-retry stale-link handling.
+func pooledDo(ctx context.Context, pool *sshx.Pool, rcfg config.Config, fn func(client *ssh.Client) (*mcp.CallToolResult, error)) *mcp.CallToolResult {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			break
+		}
+		client, _, err := pool.Get(rcfg.Host, rcfg.Port, authOf(rcfg))
+		if err != nil {
+			return text(fmt.Sprintf("File operation failed: %v", err))
+		}
+		res, err := fn(client)
+		if err == nil {
+			return res
+		}
+		lastErr = err
+		if attempt == 0 && sshx.IsRetryableConnError(err) {
+			pool.Invalidate(rcfg.Host, rcfg.Port, authOf(rcfg), client)
+			continue
+		}
+		break
+	}
+	return text(fmt.Sprintf("File operation failed: %v", lastErr))
+}
+
+// buildServiceCommand validates service_control arguments and renders the
+// shell command. Pure function so unit, action and line limits are testable.
+func buildServiceCommand(action, service string, lines int) (string, error) {
+	switch action {
+	case "start", "stop", "restart", "status", "enable", "disable", "reload", "daemon-reload", "logs":
+	default:
+		return "", fmt.Errorf("invalid action %q: supported [start stop restart status enable disable reload daemon-reload logs]", action)
+	}
+	if action == "daemon-reload" {
+		return "systemctl daemon-reload", nil
+	}
+	if service == "" {
+		return "", fmt.Errorf("service is required")
+	}
+	if !serviceNameRe.MatchString(service) {
+		return "", fmt.Errorf("invalid systemd unit name: %q", service)
+	}
+	if action == "logs" {
+		if lines < 1 {
+			lines = 100
+		}
+		if lines > 1000 {
+			lines = 1000
+		}
+		// SYSTEMD_COLORS=0 instead of --no-color: systemd <253 does not know that flag.
+		return fmt.Sprintf("SYSTEMD_COLORS=0 journalctl -u %s -n %d --no-pager", shellQuote(service), lines), nil
+	}
+	return fmt.Sprintf("systemctl %s %s", action, shellQuote(service)), nil
+}
+
+// parseFileMode accepts an octal permissions string such as "0640" or "0755".
+func parseFileMode(s string) (os.FileMode, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || v > 0777 {
+		return 0, fmt.Errorf("invalid mode %q: expected octal permissions like 0640 or 0755", s)
+	}
+	return os.FileMode(v), nil
 }
 
 // sendInputResult never echoes input_text back: it commonly carries passwords
@@ -749,35 +958,42 @@ func timeoutOf(args map[string]any, key string, defSec int) time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
+// taskTimeoutOf allows longer limits for detached background tasks.
+func taskTimeoutOf(args map[string]any, defSec int) time.Duration {
+	secs := argInt(args, "timeout", defSec)
+	if secs < 1 {
+		secs = defSec
+	}
+	if secs > maxTaskSecs {
+		secs = maxTaskSecs
+	}
+	return time.Duration(secs) * time.Second
+}
+
+func argBool(args map[string]any, key string) bool {
+	if args == nil {
+		return false
+	}
+	switch v := args[key].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	return false
+}
+
+func offsetOf(args map[string]any) int64 {
+	n := int64(argInt(args, "offset", 0))
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
 // shellQuote single-quotes a path for shell use.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-}
-
-// execOne is the shared one-shot executor for the monitoring tools: dial,
-// run, and render exit code / stdout / stderr in the standard wording.
-func execOne(ctx context.Context, rcfg config.Config, command string, timeout time.Duration) *mcp.CallToolResult {
-	cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
-	defer cancel()
-
-	client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
-	if err != nil {
-		return text(fmt.Sprintf("Command execution failed: %v", err))
-	}
-	defer client.Close()
-	res, err := sshx.Run(cctx, client, command)
-	if err != nil {
-		return text(fmt.Sprintf("Command execution failed: %v\n%s%s", err, res.Stdout, res.Stderr))
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Exit code: %d\n", res.ExitCode)
-	if res.Stdout != "" {
-		fmt.Fprintf(&b, "Output:\n%s\n", res.Stdout)
-	}
-	if res.Stderr != "" {
-		fmt.Fprintf(&b, "Error:\n%s\n", res.Stderr)
-	}
-	return text(b.String())
 }
 
 // --- batch ----------------------------------------------------------------
@@ -793,10 +1009,12 @@ type batchHost struct {
 }
 
 type batchResult struct {
-	Host string // ip:port as shown to the user
-	Exit int
-	Out  string
-	Fail string // non-empty means the whole host call failed
+	Host   string // ip:port as shown to the user
+	Exit   int
+	Out    string
+	Stdout string
+	Stderr string
+	Fail   string // non-empty means the whole host call failed
 }
 
 // parseHosts decodes the hosts argument array. Entries are validated lazily
@@ -832,30 +1050,38 @@ func parseHosts(v any) ([]batchHost, error) {
 // runBatchOne executes the command on one host, with per-host credentials
 // falling back to the env defaults. Never panics upward: all failures land in
 // batchResult.Fail so one dead host cannot poison the batch.
-func runBatchOne(ctx context.Context, cfg config.Config, h batchHost, command string, timeout time.Duration) batchResult {
+func runBatchOne(ctx context.Context, pool *sshx.Pool, cfg config.Config, h batchHost, command string, timeout time.Duration) batchResult {
 	rcfg := cfg.Resolve(h.IP, h.Port, h.Username, h.Password, h.PrivateKey, h.KeyPath, h.KeyPassphrase)
 	label := fmt.Sprintf("%s:%d", rcfg.Host, rcfg.Port)
 	if err := rcfg.Validate(); err != nil {
-		return batchResult{Host: label, Fail: err.Error()}
+		return batchResult{Host: label, Exit: -1, Fail: err.Error()}
 	}
-	cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
-	defer cancel()
-
-	client, err := sshx.Dial(rcfg.Host, rcfg.Port, authOf(rcfg))
-	if err != nil {
-		return batchResult{Host: label, Fail: "dial: " + err.Error()}
+	for attempt := 0; attempt < 2; attempt++ {
+		client, _, err := pool.Get(rcfg.Host, rcfg.Port, authOf(rcfg))
+		if err != nil {
+			if attempt == 0 && sshx.IsRetryableConnError(err) {
+				continue
+			}
+			return batchResult{Host: label, Exit: -1, Fail: "dial: " + err.Error()}
+		}
+		cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+		res, runErr := sshx.Run(cctx, client, command)
+		cancel()
+		if runErr != nil {
+			if attempt == 0 && sshx.IsRetryableConnError(runErr) {
+				pool.Invalidate(rcfg.Host, rcfg.Port, authOf(rcfg), client)
+				continue
+			}
+			return batchResult{Host: label, Exit: -1, Fail: runErr.Error(), Out: res.Stdout + res.Stderr,
+				Stdout: res.Stdout, Stderr: res.Stderr}
+		}
+		out := res.Stdout
+		if res.Stderr != "" {
+			out += "\n[stderr] " + res.Stderr
+		}
+		return batchResult{Host: label, Exit: res.ExitCode, Out: out, Stdout: res.Stdout, Stderr: res.Stderr}
 	}
-	defer client.Close()
-
-	res, err := sshx.Run(cctx, client, command)
-	if err != nil {
-		return batchResult{Host: label, Fail: err.Error(), Out: res.Stdout + res.Stderr}
-	}
-	out := res.Stdout
-	if res.Stderr != "" {
-		out += "\n[stderr] " + res.Stderr
-	}
-	return batchResult{Host: label, Exit: res.ExitCode, Out: out}
+	return batchResult{Host: label, Exit: -1, Fail: "dial failed"}
 }
 
 func trimOutput(s string, max int) string {

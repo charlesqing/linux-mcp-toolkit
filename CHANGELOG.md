@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.3.0] — 2027-01-02
+
+Deployment-oriented improvements (16 tools):
+
+- **Binary uploads**: `file_operations` adds `content_base64` and `local_path`
+  (streamed from the MCP server's filesystem via SFTP, never entering the LLM
+  context), plus `read` with `offset` / `max_bytes` / `encoding=base64`.
+- **Atomic writes**: `sshx.WriteFileBytes` and `UploadLocalFile` write to a
+  same-directory temp file, set `mode`, optionally back up to `.bak`, then
+  `PosixRename` over the target. A dropped connection no longer leaves a
+  truncated binary or `.env`.
+- **Detached long tasks**: `execute_command(background=true)` returns a
+  `task_id` immediately (default 1800s, max 7200s); new `task_status` tool
+  polls incremental output or stops the task.
+- **SSH connection pool**: one-shot commands, `service_control`,
+  `file_operations` and `execute_batch` reuse pooled connections keyed by
+  target + credential fingerprint (2 min idle TTL, 64-connection cap, retry
+  once on a dead link including Windows Winsock `forcibly closed` errors).
+- **`structuredContent`**: `execute_command`, `service_control` and
+  `execute_batch` return `exit_code` / `stdout` / `stderr` (and `results[]`
+  for batches) alongside the unchanged text output.
+- **`service_control` actions**: adds `reload`, `daemon-reload` (no unit
+  required) and `logs` (`journalctl -u` with `lines` 1–1000; uses
+  `SYSTEMD_COLORS=0` for compatibility with systemd 252).
+- Regression tests with an in-process SSH + SFTP server, including a 14 MiB
+  binary upload verified by SHA-256 and pool reconnect tests.
+
 ## [1.2.1] — 2026-12-28
 
 Security and reliability fixes from the v1.2.0 code review.

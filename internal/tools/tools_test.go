@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/charlesqing/linux-mcp-toolkit/internal/config"
@@ -199,7 +200,7 @@ func TestSendInputResultHidesSecret(t *testing.T) {
 // Tool-level guards must fire before any SSH dial happens.
 func TestToolCallInputGuards(t *testing.T) {
 	s := server.NewMCPServer("test", "test")
-	RegisterAll(s, config.Config{Host: "127.0.0.1", Port: 22, Username: "root", Password: "x"}, sshx.NewManager())
+	RegisterAll(s, config.Config{Host: "127.0.0.1", Port: 22, Username: "root", Password: "x"}, sshx.NewManager(), NewTaskManager(), nil)
 
 	tooMany := make([]map[string]any, maxBatchHosts+1)
 	for i := range tooMany {
@@ -211,8 +212,15 @@ func TestToolCallInputGuards(t *testing.T) {
 		want   string
 	}{
 		{"service_control", map[string]any{"service": "nginx; id", "action": "restart"}, "invalid systemd unit name"},
+		{"service_control", map[string]any{"service": "nginx", "action": "bogus"}, "invalid action"},
+		{"service_control", map[string]any{"action": "logs"}, "service is required"},
+		{"service_control", map[string]any{"service": "-x", "action": "logs"}, "invalid systemd unit name"},
 		{"ping_host", map[string]any{"host": "-n 100"}, "invalid host"},
 		{"execute_batch", map[string]any{"command": "true", "hosts": tooMany}, "too many hosts"},
+		{"file_operations", map[string]any{"operation": "write", "path": "/tmp/x"}, "one of content"},
+		{"file_operations", map[string]any{"operation": "write", "path": "/tmp/x", "content": "a", "local_path": "/tmp/y"}, "mutually exclusive"},
+		{"file_operations", map[string]any{"operation": "read", "path": "/tmp/x", "mode": "999"}, "invalid mode"},
+		{"file_operations", map[string]any{"operation": "read", "path": "/tmp/x", "encoding": "hex"}, "encoding must be"},
 	}
 	for _, c := range cases {
 		call := map[string]any{
@@ -225,6 +233,56 @@ func TestToolCallInputGuards(t *testing.T) {
 		if !strings.Contains(string(out), c.want) {
 			t.Errorf("%s guard did not fire: %s", c.name, out)
 		}
+	}
+}
+
+func TestBuildServiceCommand(t *testing.T) {
+	cases := []struct {
+		action  string
+		service string
+		lines   int
+		want    string
+	}{
+		{"restart", "astro-mountain", 100, "systemctl restart 'astro-mountain'"},
+		{"reload", "nginx", 100, "systemctl reload 'nginx'"},
+		{"daemon-reload", "", 0, "systemctl daemon-reload"},
+		{"logs", "astro-mountain", 200, "SYSTEMD_COLORS=0 journalctl -u 'astro-mountain' -n 200 --no-pager"},
+		{"logs", "astro-mountain", 0, "SYSTEMD_COLORS=0 journalctl -u 'astro-mountain' -n 100 --no-pager"},
+		{"logs", "astro-mountain", 99999, "SYSTEMD_COLORS=0 journalctl -u 'astro-mountain' -n 1000 --no-pager"},
+	}
+	for _, c := range cases {
+		got, err := buildServiceCommand(c.action, c.service, c.lines)
+		if err != nil || got != c.want {
+			t.Errorf("buildServiceCommand(%q,%q,%d) = %q, %v; want %q", c.action, c.service, c.lines, got, err, c.want)
+		}
+	}
+	for _, bad := range []struct {
+		action, service string
+	}{
+		{"unknown", "nginx"}, {"logs", ""}, {"reload", "nginx; id"}, {"restart", "--no-block"},
+	} {
+		if _, err := buildServiceCommand(bad.action, bad.service, 10); err == nil {
+			t.Errorf("buildServiceCommand(%q,%q) should fail", bad.action, bad.service)
+		}
+	}
+}
+
+func TestRenderExecResultStructured(t *testing.T) {
+	res := renderExecResult(sshx.ExecResult{ExitCode: 0, Stdout: "up 12 days\n", Stderr: ""})
+	m, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("StructuredContent type = %T", res.StructuredContent)
+	}
+	if m["exit_code"] != 0 || m["stdout"] != "up 12 days\n" || m["stderr"] != "" {
+		t.Errorf("structured = %v", m)
+	}
+	if len(res.Content) == 0 || !strings.Contains(res.Content[0].(mcp.TextContent).Text, "up 12 days") {
+		t.Error("text fallback must still carry command output")
+	}
+	// JSON round-trip check that both fields serialize.
+	raw, _ := json.Marshal(res)
+	if !strings.Contains(string(raw), `"structuredContent"`) {
+		t.Errorf("marshaled result missing structuredContent: %s", raw)
 	}
 }
 

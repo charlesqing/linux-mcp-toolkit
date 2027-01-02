@@ -12,7 +12,7 @@
 
 ## 特性
 
-- 15 个工具：一次性命令执行、systemd 服务控制、持久 PTY 交互会话、SFTP 文件操作、跨平台 ping，**`execute_batch`** 多主机并发批量执行，外加原版 README 宣传了但从未实现的三个监控工具（`quick_system_info`、`network_info`、`monitor_process`）。
+- 16 个工具：一次性命令与**后台长任务**执行、systemd 服务控制、持久 PTY 交互会话、原子写入 SFTP 文件操作（含二进制流式上传）、跨平台 ping，**`execute_batch`** 多主机并发批量执行，外加原版 README 宣传了但从未实现的三个监控工具（`quick_system_info`、`network_info`、`monitor_process`）。
 - **一个二进制，两种传输**：默认 stdio 运行；`http` 子命令启动带 Bearer 鉴权的 Streamable HTTP。
 - **异构凭据**：所有 SSH 工具均接受 `ip_address / port / username / password` 覆盖参数并回落到环境变量默认值——一个实例即可管理不同账密的多台主机。**密码与私钥认证都支持**（每次调用可传 `private_key` / `key_path` / `key_passphrase`，或用 `PRIVATE_KEY` / `KEY_PATH` / `KEY_PASSPHRASE` 环境变量），且可组合使用。
 - **批量执行**：`execute_batch` 对主机列表并发（默认 8 并发，上限 64）执行同一命令，聚合逐台 ✅/⚠️/❌ 状态表；单台故障不影响其余主机。
@@ -32,7 +32,7 @@ cd linux-mcp-toolkit
 go build -trimpath \
   -ldflags "-X github.com/charlesqing/linux-mcp-toolkit/internal/version.PackageVersion=1.1.0" \
   -o dist/linux-mcp-toolkit ./cmd/linux-mcp-toolkit
-./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.1.0
+./dist/linux-mcp-toolkit --version   # linux-mcp-toolkit v1.3.0
 ```
 
 ## 部署
@@ -131,21 +131,24 @@ execute_batch {
 |---|---|
 | `connect_default_host` | 用环境变量里的默认主机跑 whoami / hostname / uptime 验证连通 |
 | `ping_host` | 跨平台 ping（Windows GBK 输出自动解码为 UTF-8） |
-| `execute_command` | 一次性执行命令，返回 exit code / stdout / stderr |
+| `execute_command` | 一次性执行命令，返回 exit code / stdout / stderr；`background=true` 可脱离请求后台运行（最长 2 小时）并返回 `task_id` |
+| `task_status` | 轮询 / 增量读取 / 停止后台任务（`task_id="*"` 列出全部） |
 | `execute_batch` | **多主机并发批量执行**：同一命令跑主机列表，逐台聚合结果 |
 | `quick_system_info` | 快速系统概览：内核、uptime、根分区用量、内存 |
 | `network_info` | 网卡与地址、路由表、DNS 解析器 |
 | `monitor_process` | 按名称子串找进程，显示 pid/属主/CPU/内存/运行时长 |
-| `service_control` | systemctl start / stop / restart / status / enable / disable |
+| `service_control` | systemctl start / stop / restart / status / enable / disable / reload / daemon-reload，以及 `logs`（`journalctl -u`，`lines` 1–1000） |
 | `create_interactive_session` | 建持久交互式 SSH 会话（PTY） |
 | `execute_interactive_command` | 在会话内执行命令，cd/export 等状态跨调用保留；会话缺失时自动创建 |
 | `send_interactive_input` | 向交互式命令发送输入（密码提示、确认等） |
 | `get_real_time_output` | 读取会话最新输出 |
 | `list_active_sessions` | 列出活跃会话 |
 | `close_session` | 关闭会话 |
-| `file_operations` | read / write / create（SFTP，二进制安全）/ list / exists |
+| `file_operations` | read（`offset` / `max_bytes` / `encoding=base64`）；write / create（`content`、`content_base64` 或服务端 `local_path` 流式上传，原子替换 + `mode` / `backup`）；list / exists |
 
 除 `ping_host` 外，所有 SSH 类工具均支持 `ip_address / port / username / password` 覆盖参数（**异构凭据**），缺省回落到环境变量。
+
+一次性命令、`service_control`、`file_operations` 与 `execute_batch` 共享按凭据隔离的 **SSH 连接池**（空闲 2 分钟回收、上限 64 条、断链自动重连）；交互式 PTY 会话与后台长任务使用独立连接。`execute_command`、`service_control` 与 `execute_batch` 在原有文本之外同步返回 **`structuredContent`**（`exit_code`、`stdout`、`stderr`，批量另附 `results[]`）。
 
 ## 配置
 
@@ -177,9 +180,9 @@ execute_batch {
 
 ## 已知取舍
 
-- Host key 校验沿用原版 `AutoAddPolicy` 语义（接受任意 key），仅适合内网可信环境。
+- 主机密钥按 `known_hosts`（`LMT_KNOWN_HOSTS`，默认 `~/.ssh/known_hosts`）校验；未知主机走 TOFU，密钥变更一律拒绝；设 `LMT_STRICT_HOST_KEY=1` 则直接拒绝未知主机。
 - 密码走 env/参数明文（MCP 配置惯例），与原版一致。
-- 一次性命令每调用新拨 SSH 连接；主机数 <50 无感，上千台再考虑连接池。
+- 一次性命令复用 SSH 连接池（空闲 2 分钟回收、上限 64 条）；断链自动重拨一次，超时与非零退出不重试。
 
 ## 文档
 
