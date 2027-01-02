@@ -23,6 +23,14 @@
 - `docs/index.html` 补齐 v1.3.0 能力（二进制上传、原子写、后台长任务、SSH 连接池、
   结构化返回、`service_control logs`）、systemd 示例补 `ReadWritePaths`、导航增加中文 README 入口。
 
+### Tests
+
+- 新增文档一致性守卫 `internal/tools/docconsistency_test.go`：校验 README（中英）、
+  `.env.example`、Pages 落地页里出现的**工具名 / 环境变量 / CLI flag** 都真实存在于代码中，
+  且代码注册的工具与环境变量都有文档说明。纯名字比对，零误报。
+  因为发布工作流在打 Release 前会跑 `go test -count=1 ./...`，文档漂移会**直接中止发版**。
+  散文式断言（例如"所有工具都支持 port"）不在机器可校验范围内，仍需人工 review。
+
 ## [1.3.0] — 2027-01-02
 
 Deployment-oriented improvements (16 tools):

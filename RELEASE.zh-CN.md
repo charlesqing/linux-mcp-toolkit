@@ -9,6 +9,9 @@
    ```bash
    go vet ./... && go test -count=1 ./...
    ```
+   其中 `internal/tools/docconsistency_test.go` 会校验 README（中英）、`.env.example`、
+   Pages 落地页里的工具名 / 环境变量 / CLI flag 是否与代码一致——**文档漂移会让测试失败，
+   进而中止发布**，所以新增工具或改环境变量时必须同步文档。
 2. **更新 CHANGELOG.md**：在顶部按现有格式加一段 `## [X.Y.Z] — 日期`。
 3. **更新 RELEASE_BODY.md**：把本次版本的「新增功能 / 修复了什么 / 升级提示 / 验证结论」
    写进这个文件（英文在前、中文在后，末尾保留 `**Full Changelog**` 链接）。
