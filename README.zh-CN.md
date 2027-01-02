@@ -150,6 +150,8 @@ execute_batch {
 
 一次性命令、`service_control`、`file_operations` 与 `execute_batch` 共享按凭据隔离的 **SSH 连接池**（空闲 2 分钟回收、上限 64 条、断链自动重连）；交互式 PTY 会话与后台长任务使用独立连接。`execute_command`、`service_control` 与 `execute_batch` 在原有文本之外同步返回 **`structuredContent`**（`exit_code`、`stdout`、`stderr`，批量另附 `results[]`）。
 
+> **陷阱 —— `local_path` 是「服务端路径」。** `local_path` 在**运行 MCP 服务的那台机器**上解析，而不是 SSH 目标机。当服务以加固的 systemd 单元运行（`PrivateTmp=true`、`ProtectSystem=strict`）时，宿主机的 `/tmp` 对它**不可见**：源文件要放到单元的 `WorkingDirectory`（或 `ReadWritePaths=` 指定的目录）下，否则会报 `no such file or directory`。
+
 ## 配置
 
 环境变量提供默认连接参数，工具参数按调用覆盖。

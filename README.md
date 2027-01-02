@@ -150,6 +150,8 @@ Except `ping_host`, every SSH tool accepts `ip_address / port / username / passw
 
 One-shot commands, `service_control`, `file_operations` and `execute_batch` share a credential-keyed **SSH connection pool** (2 min idle TTL, 64-connection cap, automatic reconnect on a dropped link); interactive PTY sessions and detached background tasks use dedicated connections. `execute_command`, `service_control` and `execute_batch` return **`structuredContent`** (`exit_code`, `stdout`, `stderr`, plus `results[]` for batches) alongside the existing text output.
 
+> **Trap — `local_path` is server-side.** `local_path` is resolved on the filesystem of the machine running the MCP server, not on the SSH target. When the server runs as a hardened systemd unit (`PrivateTmp=true`, `ProtectSystem=strict`), the host `/tmp` is *not* visible to it: stage the source file under the unit's `WorkingDirectory` (or a `ReadWritePaths=` directory) or the upload fails with `no such file or directory`.
+
 ## Configuration
 
 Environment variables provide the default connection; tool arguments override them per call.
