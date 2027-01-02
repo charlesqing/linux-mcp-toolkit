@@ -55,7 +55,12 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          # The release body is maintained by hand in RELEASE_BODY.md so the
+          # release page always lists what changed and what was fixed.
+          # `generate_release_notes` is intentionally NOT used: this repo
+          # pushes straight to main, so GitHub's auto-generated notes collapse
+          # to a single "Full Changelog" link.
+          body_path: RELEASE_BODY.md
           files: |
             dist/*.tar.gz
             dist/*.zip
